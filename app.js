@@ -219,7 +219,30 @@ function renderShell() {
     renderTab();
 }
 
+function clearFlash() {
+    const box = document.getElementById('hc-flash');
+    if (box) box.remove();
+}
+
+function flash(kind, html) {
+    clearFlash();
+    const main = document.getElementById('hc-main');
+    if (!main) return;
+    const box = document.createElement('div');
+    box.id = 'hc-flash';
+    box.className = `hc-banner ${kind === 'ok' ? 'hc-banner-ok' : 'hc-banner-err'}`;
+    box.setAttribute('role', kind === 'ok' ? 'status' : 'alert');
+    box.innerHTML = html;
+    main.parentNode.insertBefore(box, main);
+    try {
+        box.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    } catch (error) {
+        box.scrollIntoView();
+    }
+}
+
 function renderTab() {
+    clearFlash();
     app.querySelectorAll('[data-tab]').forEach((button) => {
         button.setAttribute('aria-current', button.dataset.tab === state.tab ? 'page' : 'false');
     });
@@ -263,7 +286,7 @@ function renderCalc() {
                 <button type="button" class="hc-btn hc-btn-primary" id="hc-first-client">ضيف أول عميل</button>
                 <label class="hc-btn hc-btn-ghost hc-file">
                     استيراد ملف العملاء
-                    <input type="file" id="hc-import-first" accept=".json,application/json" />
+                    <input type="file" id="hc-import-first" />
                 </label>
                 <div id="hc-import-first-status"></div>
             </section>`;
@@ -273,16 +296,22 @@ function renderCalc() {
             renderTab();
         });
         document.getElementById('hc-import-first').addEventListener('change', async (event) => {
-            const file = event.target.files && event.target.files[0];
+            const input = event.target;
+            const file = input.files && input.files[0];
             if (!file) return;
             const status = document.getElementById('hc-import-first-status');
-            status.innerHTML = '<p class="hc-hint">بستورد…</p>';
+            if (status) status.innerHTML = '<p class="hc-hint">بستورد الملف…</p>';
             const result = await importClientsFile(file);
+            input.value = '';
             if (result.error) {
-                status.innerHTML = `<p class="hc-note hc-note-warn">${esc(result.error)}</p>`;
+                if (status) status.innerHTML = '';
+                flash('err', `<div>مفيش استيراد</div><div class="hc-banner-sub">${esc(result.error)}</div>`);
                 return;
             }
+            state.tab = 'clients';
+            state.editing = null;
             renderTab();
+            flash('ok', `<div>تم استيراد ${result.total} عميل من الملف</div><div class="hc-banner-sub">اضغط على أي عميل تعدّله، أو افتح تبويب الحساب تحسب مطالبة.</div>`);
         });
         return;
     }
@@ -767,18 +796,50 @@ function cleanTiers(raw) {
     }));
 }
 
+function readFileText(file) {
+    if (file && typeof file.text === 'function') {
+        try {
+            return Promise.resolve(file.text()).catch(() => readWithReader(file));
+        } catch (error) {
+            /* نكمل بالقراءة القديمة */
+        }
+    }
+    return readWithReader(file);
+}
+
+function readWithReader(file) {
+    return new Promise((resolve, reject) => {
+        try {
+            const reader = new FileReader();
+            reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+            reader.onerror = () => reject(reader.error || new Error('read'));
+            reader.readAsText(file, 'utf-8');
+        } catch (error) {
+            reject(error);
+        }
+    });
+}
+
 async function importClientsFile(file) {
     let text;
     try {
-        text = await file.text();
+        text = await readFileText(file);
     } catch (error) {
-        return { error: 'مش قادر أقرا الملف.' };
+        return { error: 'مش قادر أقرا الملف اللي اخترته. جرّب تختاره من تطبيق «الملفات» على الموبايل، أو ابعت الملف لنفسك على واتساب وافتحه من هناك.' };
+    }
+    text = String(text || '').replace(/^\uFEFF/, '').trim();
+    if (!text) {
+        return { error: 'الملف فاضي. اتأكد إنك بتبعت ملف العملاء نفسه (hc-clients.json) مش ملف تاني.' };
     }
     let doc;
     try {
         doc = JSON.parse(text);
     } catch (error) {
-        return { error: 'الملف مش ملف JSON صالح.' };
+        const looksHtml = /^\s*</.test(text);
+        const hint = looksHtml
+            ? ' الملف اللي وصل شكله صفحة ويب محفوظة، يعني التحميل نزّل صفحة بدل الملف.'
+            : '';
+        return { error: `الملف اللي اخترته مش JSON صالح.${hint} اتأكد إنه ملف hc-clients.json اللي جالك على واتساب (بينتهي بـ .json وحجمه حوالي 15 كيلو)، مش صورة ولا ملف .zip ولا نسخة اتغير اسمها لـ .txt.` };
     }
     const list = Array.isArray(doc) ? doc : doc && Array.isArray(doc.clients) ? doc.clients : null;
     if (!list) return { error: 'الملف مش ملف عملاء للحاسبة.' };
@@ -841,7 +902,7 @@ function renderSettings() {
             <p class="hc-hint">اختار ملف العملاء اللي جالك (بينتهي بـ .json)، والتطبيق بيضيف العملاء بكودهم وكود الضم وطريقة السداد والشرائح الثلاثة. استيراد نفس الملف تاني بيحدّث البيانات من غير ما يكرر العملاء ولا يمسح المطالبات المسجلة.</p>
             <label class="hc-btn hc-btn-ghost hc-file">
                 استيراد العملاء
-                <input type="file" id="hc-import" accept=".json,application/json" />
+                <input type="file" id="hc-import" />
             </label>
             <div id="hc-import-status"></div>
             <p class="hc-hint">عدد العملاء على الجهاز: <bdi>${state.clients.length}</bdi></p>
@@ -854,17 +915,20 @@ function renderSettings() {
         </section>`;
 
     document.getElementById('hc-import').addEventListener('change', async (event) => {
-        const file = event.target.files && event.target.files[0];
+        const input = event.target;
+        const file = input.files && input.files[0];
         if (!file) return;
         const status = document.getElementById('hc-import-status');
-        status.innerHTML = '<p class="hc-hint">بستورد…</p>';
+        if (status) status.innerHTML = '<p class="hc-hint">بستورد الملف…</p>';
         const result = await importClientsFile(file);
+        input.value = '';
         if (result.error) {
-            status.innerHTML = `<p class="hc-note hc-note-warn">${esc(result.error)}</p>`;
+            if (status) status.innerHTML = '';
+            flash('err', `<div>مفيش استيراد</div><div class="hc-banner-sub">${esc(result.error)}</div>`);
             return;
         }
         renderSettings();
-        document.getElementById('hc-import-status').innerHTML = `<p class="hc-note">اتضاف ${result.added} عميل، واتحدّث ${result.updated}${result.skipped ? `، و${result.skipped} صف مش مفهوم اتجاهل` : ''}. الإجمالي على الجهاز ${result.total} عميل.</p>`;
+        flash('ok', `<div>تم الاستيراد: اتضاف ${result.added} عميل، واتحدّث ${result.updated}${result.skipped ? `، و${result.skipped} صف مش مفهوم اتجاهل` : ''}</div><div class="hc-banner-sub">الإجمالي على الجهاز ${result.total} عميل.</div>`);
     });
 
     document.getElementById('hc-cycle').addEventListener('change', (event) => {
