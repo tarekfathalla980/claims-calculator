@@ -1,5 +1,5 @@
 // خدمة العمل دون اتصال + تحديث تلقائي عند أي تغيير.
-const CACHE = 'hc-shell-v1';
+const CACHE = 'hc-shell-v2';
 const ASSETS = [
     './',
     './index.html',
