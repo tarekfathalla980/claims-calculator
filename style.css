@@ -319,3 +319,49 @@ bdi { unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
 .hc-notice-title { margin: 0 0 4px; font-size: 15px; font-weight: 700; color: #0b4a42; }
 .hc-notice-text { margin: 0; font-size: 14px; line-height: 1.75; color: #2f3a37; }
 .hc-notice-compact { margin: 10px 0 0; font-size: 13px; line-height: 1.7; color: #3d4a46; }
+
+/* شريط ملخص المطالبات المتحرك */
+.hc-ticker {
+    margin: 0 0 14px;
+    height: 54px;
+    border-radius: 12px;
+    background: #fff;
+    border: 1px solid var(--line);
+    overflow: hidden;
+    position: relative;
+}
+.hc-ticker-empty { display: flex; align-items: center; padding: 0 14px; }
+.hc-ticker-note { font-size: 13px; color: var(--ink2); }
+.hc-ticker-track { display: flex; width: max-content; height: 100%; animation-name: hc-tick; animation-timing-function: linear; animation-iteration-count: infinite; }
+.hc-ticker-seq { display: flex; align-items: center; }
+.hc-ticker-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 54px;
+    padding: 0 14px;
+    border: 0;
+    border-left: 1px solid var(--line);
+    background: none;
+    font: inherit;
+    color: var(--ink);
+    white-space: nowrap;
+    cursor: pointer;
+}
+.hc-ticker-item:active { background: #f2f7f5; }
+.hc-ticker-name { font-size: 14px; font-weight: 700; }
+.hc-ticker-chip {
+    font-size: 12.5px;
+    color: var(--ink2);
+    background: #f4f1ea;
+    border-radius: 999px;
+    padding: 4px 9px;
+}
+.hc-ticker-open { color: #8c1d18; background: #fdecea; }
+@keyframes hc-tick { from { transform: translateX(0); } to { transform: translateX(50%); } }
+.hc-ticker-static { overflow-x: auto; }
+.hc-ticker-static .hc-ticker-track { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+    .hc-ticker { overflow-x: auto; }
+    .hc-ticker-track { animation: none !important; }
+}
