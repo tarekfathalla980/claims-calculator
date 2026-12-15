@@ -2,8 +2,8 @@ import { SEED_CLIENTS, METHODS } from './clients.js';
 import { parseNum, fmt, pctText, formatDate, cutoffDate, whenFor, groupOf, targetsFor, othersNetFor, compute } from './calc.js';
 import { readGate, setCode, checkCode, clearGate } from './gate.js';
 
-const KEYS = { clients: 'hc.clients.v1', ledger: 'hc.ledger.v1', cycle: 'hc.cycle.v1' };
-const EMPTY_ROW = { entry: null, payments: [] };
+const KEYS = { clients: 'hc.clients.v1', ledger: 'hc.ledger.v1', claims: 'hc.claims.v2', migrated: 'hc.claims.migrated', cycle: 'hc.cycle.v1' };
+const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
 
 function load(key, fallback) {
     try {
@@ -45,12 +45,12 @@ function seedClients() {
 
 const state = {
     clients: [],
-    ledger: {},
+    claims: {},
     cycle: '2026-12',
     tab: 'calc',
     filter: '',
     openId: null,
-    calc: { clientId: null, method: 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '' },
+    calc: { clientId: null, claimId: null, method: 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '' },
     unlocked: false,
     saveTimer: null,
 };
@@ -158,7 +158,7 @@ function renderGateUnlock(message, locked) {
         const answer = window.prompt('المسح بيمسح الكود وكل المطالبات المسجلة على الجهاز. اكتب «مسح» للمتابعة.');
         if (answer !== null && answer.trim() === 'مسح') {
             clearGate();
-            state.ledger = {};
+            state.claims = {};
             save(KEYS.ledger, {});
             renderGateSetup('الكود اتشال. اعمل كود جديد.');
         }
@@ -169,11 +169,12 @@ function renderGateUnlock(message, locked) {
 function unlock() {
     state.unlocked = true;
     state.clients = load(KEYS.clients, null) || seedClients();
-    state.ledger = load(KEYS.ledger, {});
     state.cycle = load(KEYS.cycle, '2026-12');
+    migrateClaims();
+    state.claims = load(KEYS.claims, {}) || {};
     state.tab = 'calc';
     const first = state.clients[0];
-    state.calc = { clientId: first ? first.id : null, method: 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '' };
+    state.calc = { clientId: first ? first.id : null, claimId: null, method: 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '' };
     if (first) state.calc = Object.assign(state.calc, entryFor(first));
     renderShell();
 }
@@ -182,7 +183,7 @@ function lock() {
     flushEntry();
     state.unlocked = false;
     state.clients = [];
-    state.ledger = {};
+    state.claims = {};
     renderGateUnlock();
 }
 
@@ -271,13 +272,8 @@ function claimsLabel(count) {
 function tickerRows() {
     return state.clients
         .map((client) => {
-            const row = rowFor(client.id);
-            const payments = Array.isArray(row.payments) ? row.payments : [];
-            const paid = payments.reduce((sum, p) => sum + (parseNum(p.amount) || 0), 0);
-            const hasEntry = !!(row.entry && row.entry.due !== null && row.entry.due !== undefined);
-            const total = hasEntry ? row.entry.due : 0;
-            const open = total - paid > 0 ? total - paid : 0;
-            return { id: client.id, name: client.name, count: hasEntry ? 1 : 0, total, paid, open, has: hasEntry || paid > 0 };
+            const stats = claimStats(claimsFor(client.id));
+            return { id: client.id, name: client.name, count: stats.count, total: stats.total, paid: stats.paid, open: stats.open, has: stats.count > 0 || stats.paid > 0 };
         })
         .filter((row) => row.has);
 }
@@ -306,8 +302,8 @@ function renderTicker() {
 
     const items = rows.map((row) => `<button type="button" class="hc-ticker-item" data-tick="${esc(row.id)}">
             <span class="hc-ticker-name">${esc(row.name)}</span>
-            <span class="hc-ticker-chip">${claimsLabel(row.count)}</span>
-            <span class="hc-ticker-chip">القيمة <bdi>${fmt(row.total)}</bdi></span>
+            <span class="hc-ticker-chip">عدد المطالبات <bdi>${fmt(row.count)}</bdi></span>
+            <span class="hc-ticker-chip">الإجمالي <bdi>${fmt(row.total)}</bdi></span>
             <span class="hc-ticker-chip">المسدد <bdi>${fmt(row.paid)}</bdi></span>
             <span class="hc-ticker-chip${row.open > 0 ? ' hc-ticker-open' : ''}">المفتوح <bdi>${fmt(row.open)}</bdi></span>
         </button>`).join('');
@@ -343,20 +339,123 @@ function currentClient() {
     return state.clients.find((c) => c.id === state.calc.clientId) || state.clients[0] || null;
 }
 
-function rowFor(id) {
-    return state.ledger[id] || EMPTY_ROW;
+function cycleLabel(cycle) {
+    const text = String(cycle || '');
+    if (!/^\d{4}-\d{2}$/.test(text)) return text || '—';
+    const year = text.slice(0, 4);
+    const month = Number(text.slice(5, 7));
+    return `${MONTHS[month - 1] || text.slice(5, 7)} ${year}`;
+}
+
+function claimsFor(id) {
+    const list = state.claims[id];
+    return Array.isArray(list) ? list : [];
+}
+
+function setClaims(id, list) {
+    const next = Object.assign({}, state.claims);
+    if (Array.isArray(list) && list.length) next[id] = list;
+    else delete next[id];
+    state.claims = next;
+    save(KEYS.claims, state.claims);
+    renderTicker();
+}
+
+function claimStats(list) {
+    const claims = Array.isArray(list) ? list : [];
+    const total = claims.reduce((sum, claim) => sum + (parseNum(claim.claim) || 0), 0);
+    const paid = claims.reduce(
+        (sum, claim) => sum + (Array.isArray(claim.payments) ? claim.payments : []).reduce((inner, p) => inner + (parseNum(p.amount) || 0), 0),
+        0
+    );
+    return { count: claims.length, total, paid, open: Math.max(total - paid, 0) };
+}
+
+function claimById(clientId, claimId) {
+    return claimsFor(clientId).find((claim) => claim.id === claimId) || null;
+}
+
+function claimForCycle(clientId, cycle) {
+    const list = claimsFor(clientId);
+    const same = list.filter((claim) => claim.cycle === cycle);
+    if (same.length) return same[same.length - 1];
+    return list.length ? list[list.length - 1] : null;
+}
+
+function pickClaim(client) {
+    const list = claimsFor(client.id);
+    if (state.calc.claimId) {
+        const found = list.find((claim) => claim.id === state.calc.claimId);
+        if (found) return found;
+    }
+    const sameCycle = list.filter((claim) => claim.cycle === state.cycle);
+    return sameCycle.length ? sameCycle[sameCycle.length - 1] : null;
 }
 
 function entryFor(client) {
-    const entry = rowFor(client.id).entry;
-    if (!entry) return {};
+    const claim = pickClaim(client);
+    if (!claim) return {};
     return {
-        method: entry.method || client.methodKey || 'cash-before',
-        date: entry.date || todayISO(),
-        methodAmount: entry.methodAmount || '',
-        local: entry.local || '',
-        claim: entry.claim || '',
+        claimId: claim.id,
+        method: claim.method || client.methodKey || 'cash-before',
+        date: claim.date || todayISO(),
+        methodAmount: claim.methodAmount || '',
+        local: claim.local || '',
+        claim: claim.claim || '',
     };
+}
+
+function refreshClaimPicker(client) {
+    const select = document.getElementById('hc-claim-pick');
+    if (!select || !client) return;
+    const active = pickClaim(client);
+    const list = claimsFor(client.id);
+    select.innerHTML =
+        `<option value="__new__"${active ? '' : ' selected'}>مطالبة جديدة${state.cycle ? ` (${esc(cycleLabel(state.cycle))})` : ''}</option>` +
+        list
+            .map((claim) => `<option value="${esc(claim.id)}"${active && active.id === claim.id ? ' selected' : ''}>${esc(cycleLabel(claim.cycle))} — ${esc(formatDate(claim.date))} — المطلوب ${claim.due === null || claim.due === undefined ? '—' : fmt(claim.due)}</option>`)
+            .join('');
+}
+
+function migrateClaims() {
+    try {
+        if (localStorage.getItem(KEYS.migrated) === '1') return;
+        let old = {};
+        try {
+            old = JSON.parse(localStorage.getItem(KEYS.ledger) || '{}') || {};
+        } catch (error) {
+            old = {};
+        }
+        const next = {};
+        Object.keys(old).forEach((clientId) => {
+            const row = old[clientId] || {};
+            const payments = Array.isArray(row.payments) ? row.payments.slice() : [];
+            const entry = row.entry || null;
+            if (!entry && !payments.length) return;
+            const client = state.clients.find((c) => c.id === clientId) || null;
+            const date = (entry && entry.date) || (payments[0] && payments[0].date) || todayISO();
+            const month = String(date).slice(0, 7);
+            next[clientId] = [
+                {
+                    id: `claim-${clientId}-migrated`,
+                    cycle: /^\d{4}-\d{2}$/.test(month) ? month : state.cycle,
+                    date,
+                    methodAmount: entry ? String(entry.methodAmount || '') : '',
+                    local: entry ? String(entry.local || '') : '',
+                    claim: entry ? String(entry.claim || '') : '',
+                    method: (entry && entry.method) || (client && client.methodKey) || 'cash-before',
+                    due: entry && entry.due !== undefined && entry.due !== null ? entry.due : null,
+                    payments,
+                    migrated: true,
+                },
+            ];
+        });
+        localStorage.setItem(KEYS.claims, JSON.stringify(next));
+        localStorage.setItem(KEYS.migrated, '1');
+        state.claims = next;
+    } catch (error) {
+        /* التخزين مش متاح */
+    }
 }
 
 function renderCalc() {
@@ -403,6 +502,7 @@ function renderCalc() {
     const group = groupOf(client, state.clients);
     const targets = targetsFor(client, state.clients);
     const when = whenFor(state.calc.date, state.cycle);
+    const activeClaim = pickClaim(client);
     const meta = [
         `كود ${client.code || '—'}`,
         client.merge.trim() ? `كود الضم ${client.merge}` : '',
@@ -418,6 +518,13 @@ function renderCalc() {
                 </select>
             </label>
             <p class="hc-hint">${esc(meta)}</p>
+            <label class="hc-field" for="hc-claim-pick">
+                <span class="hc-label">المطالبة</span>
+                <select id="hc-claim-pick" class="hc-input hc-select">
+                    <option value="__new__"${activeClaim ? '' : ' selected'}>مطالبة جديدة${state.cycle ? ` (${esc(cycleLabel(state.cycle))})` : ''}</option>
+                    ${claimsFor(client.id).map((claim) => `<option value="${esc(claim.id)}"${activeClaim && activeClaim.id === claim.id ? ' selected' : ''}>${esc(cycleLabel(claim.cycle))} — ${esc(formatDate(claim.date))} — المطلوب ${claim.due === null || claim.due === undefined ? '—' : fmt(claim.due)}</option>`).join('')}
+                </select>
+            </label>
             <ul class="hc-targets">
                 ${targets.map((t, index) => {
                     const value = parseNum(t.v);
@@ -460,8 +567,37 @@ function renderCalc() {
         const next = state.clients.find((c) => c.id === event.target.value);
         if (!next) return;
         state.calc = Object.assign(
-            { clientId: next.id, method: next.methodKey || 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '' },
+            { clientId: next.id, claimId: null, method: next.methodKey || 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '' },
             entryFor(next)
+        );
+        renderCalc();
+    });
+
+    document.getElementById('hc-claim-pick').addEventListener('change', (event) => {
+        flushEntry();
+        const value = event.target.value;
+        if (value === '__new__') {
+            state.calc.claimId = null;
+            state.calc.method = client.methodKey || 'cash-before';
+            state.calc.date = todayISO();
+            state.calc.methodAmount = '';
+            state.calc.local = '';
+            state.calc.claim = '';
+            state.calc.amount = '';
+            renderCalc();
+            return;
+        }
+        const claim = claimById(client.id, value);
+        if (!claim) return;
+        state.calc = Object.assign(
+            { clientId: client.id, claimId: claim.id, amount: '' },
+            {
+                method: claim.method || client.methodKey || 'cash-before',
+                date: claim.date || todayISO(),
+                methodAmount: claim.methodAmount || '',
+                local: claim.local || '',
+                claim: claim.claim || '',
+            }
         );
         renderCalc();
     });
@@ -500,9 +636,10 @@ function renderCalc() {
 function updateCalc() {
     const client = currentClient();
     if (!client) return;
+    const activeClaim = pickClaim(client);
     const group = groupOf(client, state.clients);
     const targets = targetsFor(client, state.clients);
-    const othersNet = othersNetFor(client, state.clients, state.ledger);
+    const othersNet = othersNetFor(client, state.clients, state.claims, state.cycle);
     const result = compute(
         {
             methodAmount: parseNum(state.calc.methodAmount),
@@ -552,7 +689,8 @@ function updateCalc() {
                 <p class="hc-hint">باقي حسابات الضم (${others.length} حساب) بيتحسبوا مع بعض في الشريحة: <bdi>${fmt(othersNet)}</bdi></p>
                 <ul class="hc-targets">
                     ${others.map((other) => {
-                        const amount = parseNum(rowFor(other.id).entry ? rowFor(other.id).entry.methodAmount : '');
+                        const siblingClaim = claimForCycle(other.id, state.cycle);
+                        const amount = siblingClaim ? parseNum(siblingClaim.methodAmount) : null;
                         return `<li><span class="hc-target-label">${esc(other.name)}${other.code ? ` · ${esc(other.code)}` : ''}</span><bdi>${amount !== null && amount > 0 ? fmt(amount) : 'من غير مطالبة مسجلة'}</bdi></li>`;
                     }).join('')}
                 </ul>`;
@@ -561,7 +699,8 @@ function updateCalc() {
         }
     }
 
-    const paid = rowFor(client.id).payments.reduce((sum, p) => sum + (parseNum(p.amount) || 0), 0);
+    const activePayments = activeClaim && Array.isArray(activeClaim.payments) ? activeClaim.payments : [];
+    const paid = activePayments.reduce((sum, p) => sum + (parseNum(p.amount) || 0), 0);
     const remaining = result.dueRounded === null ? null : result.dueRounded - paid;
     document.getElementById('hc-payments').innerHTML = `
         <dl class="hc-result">
@@ -572,7 +711,7 @@ function updateCalc() {
         <p class="hc-hint">سيبها فاضية لو دفع المتبقي كله، والسداد بيتسجل بتاريخ السداد اللي فوق.</p>
         <button type="button" class="hc-btn hc-btn-primary" id="hc-add-pay">سجّل السداد</button>
         <ul class="hc-payments">
-            ${rowFor(client.id).payments.map((p) => `<li><span>${esc(formatDate(p.date))}</span><bdi>${fmt(parseNum(p.amount) || 0)}</bdi><button type="button" class="hc-link" data-del-pay="${esc(p.id)}">امسح</button></li>`).join('')}
+            ${activePayments.map((p) => `<li><span>${esc(formatDate(p.date))}</span><bdi>${fmt(parseNum(p.amount) || 0)}</bdi><button type="button" class="hc-link" data-del-pay="${esc(p.id)}">امسح</button></li>`).join('')}
         </ul>`;
 
     document.getElementById('hc-pay-amount').addEventListener('input', (event) => {
@@ -582,16 +721,40 @@ function updateCalc() {
         const typed = parseNum(state.calc.amount);
         const amount = typed !== null ? typed : (remaining !== null && remaining > 0 ? remaining : null);
         if (amount === null || amount <= 0) return;
-        const row = rowFor(client.id);
+        const list = claimsFor(client.id).slice();
+        let index = list.findIndex((claim) => claim.id === state.calc.claimId);
+        if (index < 0) {
+            const created = {
+                id: `claim-${Date.now()}`,
+                cycle: state.cycle,
+                date: state.calc.date || todayISO(),
+                methodAmount: state.calc.methodAmount || '',
+                local: state.calc.local || '',
+                claim: state.calc.claim || '',
+                method: state.calc.method,
+                due: result.dueRounded,
+                payments: [],
+            };
+            list.push(created);
+            index = list.length - 1;
+            state.calc.claimId = created.id;
+        }
         const payment = { id: `pay-${Date.now()}`, date: state.calc.date || todayISO(), amount: String(amount) };
-        writeRow(client.id, { entry: currentEntry(result), payments: [...row.payments, payment] });
+        list[index] = Object.assign({}, list[index], { payments: [...(Array.isArray(list[index].payments) ? list[index].payments : []), payment] });
+        setClaims(client.id, list);
         state.calc.amount = '';
         renderCalc();
     });
     document.getElementById('hc-payments').querySelectorAll('[data-del-pay]').forEach((button) => {
         button.addEventListener('click', () => {
-            const row = rowFor(client.id);
-            writeRow(client.id, { entry: currentEntry(result), payments: row.payments.filter((p) => p.id !== button.dataset.delPay) });
+            const list = claimsFor(client.id).slice();
+            const index = list.findIndex((claim) => claim.id === state.calc.claimId);
+            if (index >= 0) {
+                list[index] = Object.assign({}, list[index], {
+                    payments: (Array.isArray(list[index].payments) ? list[index].payments : []).filter((p) => p.id !== button.dataset.delPay),
+                });
+                setClaims(client.id, list);
+            }
             renderCalc();
         });
     });
@@ -608,11 +771,7 @@ function currentEntry(result) {
     };
 }
 
-function writeRow(id, row) {
-    state.ledger = Object.assign({}, state.ledger, { [id]: row });
-    save(KEYS.ledger, state.ledger);
-    renderTicker();
-}
+
 
 function scheduleSave() {
     if (state.saveTimer) clearTimeout(state.saveTimer);
@@ -631,17 +790,35 @@ function flushEntry() {
             methodAmount: parseNum(state.calc.methodAmount),
             local: parseNum(state.calc.local),
             claim: parseNum(state.calc.claim),
-            otherNet: othersNetFor(client, state.clients, state.ledger),
+            otherNet: othersNetFor(client, state.clients, state.claims, state.cycle),
         },
         client,
         state.clients
     );
-    const entry = currentEntry(result);
-    const blank = !String(entry.methodAmount).trim() && !String(entry.local).trim() && !String(entry.claim).trim();
-    const row = rowFor(client.id);
-    const nextEntry = blank ? null : entry;
-    if (JSON.stringify(row.entry) === JSON.stringify(nextEntry)) return;
-    writeRow(client.id, { entry: nextEntry, payments: row.payments });
+    const values = currentEntry(result);
+    const blank = !String(values.methodAmount).trim() && !String(values.local).trim() && !String(values.claim).trim();
+    const list = claimsFor(client.id).slice();
+    if (!state.calc.claimId) {
+        if (blank) return;
+        const created = Object.assign({ id: `claim-${Date.now()}`, cycle: state.cycle, payments: [] }, values);
+        list.push(created);
+        state.calc.claimId = created.id;
+        setClaims(client.id, list);
+        refreshClaimPicker(client);
+        return;
+    }
+    const index = list.findIndex((claim) => claim.id === state.calc.claimId);
+    if (index < 0) {
+        if (blank) return;
+        const created = Object.assign({ id: state.calc.claimId, cycle: state.cycle, payments: [] }, values);
+        list.push(created);
+        setClaims(client.id, list);
+        return;
+    }
+    const nextClaim = Object.assign({}, list[index], values);
+    if (JSON.stringify(list[index]) === JSON.stringify(nextClaim)) return;
+    list[index] = nextClaim;
+    setClaims(client.id, list);
 }
 
 /* ---------- العملاء ---------- */
@@ -669,17 +846,15 @@ function renderClients() {
             <p class="hc-count">${shown.length} من ${state.clients.length} عميل</p>
             <div class="hc-list">
                 ${shown.map((c) => {
-                    const row = rowFor(c.id);
-                    const paid = row.payments.reduce((sum, p) => sum + (parseNum(p.amount) || 0), 0);
-                    let stateText = 'من غير حساب';
+                    const stats = claimStats(claimsFor(c.id));
+                    let stateText = 'مفيش مطالبات';
                     let done = false;
-                    if (row.entry && row.entry.due !== null && row.entry.due !== undefined) {
-                        const rest = row.entry.due - paid;
-                        if (rest <= 0) {
+                    if (stats.count) {
+                        if (stats.open <= 0) {
                             stateText = 'مسدد بالكامل';
                             done = true;
                         } else {
-                            stateText = `متبقي ${fmt(rest)}`;
+                            stateText = `${claimsLabel(stats.count)} · متبقي ${fmt(stats.open)}`;
                         }
                     }
                     return `<div class="hc-client">
@@ -783,6 +958,7 @@ function renderClientForm() {
                 <button type="button" class="hc-link" data-clear-tier="${index}">امسح الشريحة</button>
             </div>`).join('')}
             <button type="button" class="hc-btn hc-btn-primary" id="hc-form-save">${isNew ? 'ضيف العميل' : 'احفظ التعديل'}</button>
+            ${isNew ? '' : claimsSectionHtml(client)}
             ${isNew ? '' : `<div class="hc-danger">
                 <p class="hc-label hc-label-spaced">حذف العميل</p>
                 <p class="hc-hint">بيشيل العميل من على الجهاز هو ومطالباته المسجلة. باقي العملاء وأرقامهم مش بيتأثروا.</p>
@@ -857,6 +1033,26 @@ function renderClientForm() {
         renderTab();
     });
 
+    main.querySelectorAll('[data-open-claim]').forEach((button) => {
+        button.addEventListener('click', () => {
+            const claim = claimById(client.id, button.dataset.openClaim);
+            if (!claim) return;
+            state.calc = Object.assign(
+                { clientId: client.id, claimId: claim.id, amount: '' },
+                {
+                    method: claim.method || client.methodKey || 'cash-before',
+                    date: claim.date || todayISO(),
+                    methodAmount: claim.methodAmount || '',
+                    local: claim.local || '',
+                    claim: claim.claim || '',
+                }
+            );
+            state.editing = null;
+            state.tab = 'calc';
+            renderTab();
+        });
+    });
+
     const deleteButton = document.getElementById('hc-form-delete');
     if (deleteButton) {
         deleteButton.addEventListener('click', () => {
@@ -867,12 +1063,11 @@ function renderClientForm() {
                 box.dataset.open = '0';
                 return;
             }
-            const row = rowFor(client.id);
-            const payments = Array.isArray(row.payments) ? row.payments : [];
-            const hasEntry = !!(row.entry && row.entry.due !== null && row.entry.due !== undefined);
+            const list = claimsFor(client.id);
+            const paymentsCount = list.reduce((sum, claim) => sum + (Array.isArray(claim.payments) ? claim.payments.length : 0), 0);
             const parts = [];
-            if (hasEntry) parts.push('المطالبة المسجلة');
-            if (payments.length) parts.push(`${payments.length} دفعة مسجلة`);
+            if (list.length) parts.push(list.length === 1 ? 'المطالبة المسجلة' : `${list.length} مطالبة مسجلة`);
+            if (paymentsCount) parts.push(`${paymentsCount} دفعة مسجلة`);
             const what = parts.length ? `هو و${parts.join(' و')}` : 'من على الجهاز (ومفيش مطالبات مسجلة عليه)';
             box.dataset.open = '1';
             box.innerHTML = `<div class="hc-confirm">
@@ -898,14 +1093,15 @@ function deleteClient(id) {
     const name = client.name;
     state.clients = state.clients.filter((c) => c.id !== id);
     save(KEYS.clients, state.clients);
-    const rows = Object.assign({}, state.ledger);
-    delete rows[id];
-    state.ledger = rows;
-    save(KEYS.ledger, state.ledger);
+    const nextClaims = Object.assign({}, state.claims);
+    delete nextClaims[id];
+    state.claims = nextClaims;
+    save(KEYS.claims, state.claims);
     if (state.calc.clientId === id || !state.clients.some((c) => c.id === state.calc.clientId)) {
         const next = state.clients[0] || null;
         state.calc.clientId = next ? next.id : null;
         state.calc.method = next && next.methodKey ? next.methodKey : state.calc.method;
+        state.calc.claimId = null;
         state.calc.methodAmount = '';
         state.calc.local = '';
         state.calc.claim = '';
@@ -916,6 +1112,38 @@ function deleteClient(id) {
     updateFact();
     renderTab();
     flash('ok', `<div>تم حذف العميل «${esc(name)}»</div><div class="hc-banner-sub">اتشال من على الجهاز هو ومطالباته. باقي العملاء زي ما هم، والعدد الحالي ${state.clients.length} عميل.</div>`);
+}
+
+function claimsSectionHtml(client) {
+    const list = claimsFor(client.id);
+    const stats = claimStats(list);
+    if (!list.length) {
+        return `<div class="hc-claims">
+            <p class="hc-label hc-label-spaced">مطالبات العميل</p>
+            <p class="hc-hint">مفيش مطالبات مسجلة للعميل ده لسه. سجّلها من تبويب الحساب.</p>
+        </div>`;
+    }
+    return `<div class="hc-claims">
+        <p class="hc-label hc-label-spaced">مطالبات العميل (${stats.count})</p>
+        <p class="hc-hint">الإجمالي <bdi>${fmt(stats.total)}</bdi> · المسدد <bdi>${fmt(stats.paid)}</bdi> · المفتوح <bdi>${fmt(stats.open)}</bdi></p>
+        <ul class="hc-claims-list">
+            ${list.map((claim) => {
+                const paid = (Array.isArray(claim.payments) ? claim.payments : []).reduce((sum, p) => sum + (parseNum(p.amount) || 0), 0);
+                const due = claim.due === null || claim.due === undefined ? null : claim.due;
+                return `<li>
+                    <div class="hc-claim-line">
+                        <span class="hc-claim-month">${esc(cycleLabel(claim.cycle))}</span>
+                        <span class="hc-claim-date">${esc(formatDate(claim.date))}</span>
+                    </div>
+                    <div class="hc-claim-nums">
+                        <span>المطلوب سداده <bdi>${due === null ? '—' : fmt(due)}</bdi></span>
+                        <span>المدفوع <bdi>${fmt(paid)}</bdi></span>
+                    </div>
+                    <button type="button" class="hc-link" data-open-claim="${esc(claim.id)}">افتح في الحاسبة</button>
+                </li>`;
+            }).join('')}
+        </ul>
+    </div>`;
 }
 
 /* ---------- استيراد العملاء ---------- */
@@ -1072,6 +1300,11 @@ function renderSettings() {
         const value = event.target.value.trim();
         state.cycle = value;
         save(KEYS.cycle, value);
+        state.calc.claimId = null;
+        state.calc.methodAmount = '';
+        state.calc.local = '';
+        state.calc.claim = '';
+        state.calc.amount = '';
         renderSettings();
     });
     document.getElementById('hc-lock').addEventListener('click', lock);
@@ -1091,4 +1324,4 @@ if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
         navigator.serviceWorker.register('./sw.js').then((registration) => registration.update()).catch(() => {});
     });
-}
+                                                   }
