@@ -697,7 +697,12 @@ function renderClientForm() {
                 <button type="button" class="hc-link" data-clear-tier="${index}">امسح الشريحة</button>
             </div>`).join('')}
             <button type="button" class="hc-btn hc-btn-primary" id="hc-form-save">${isNew ? 'ضيف العميل' : 'احفظ التعديل'}</button>
-            ${isNew ? '' : '<button type="button" class="hc-btn hc-btn-ghost" id="hc-form-delete">حذف العميل</button>'}
+            ${isNew ? '' : `<div class="hc-danger">
+                <p class="hc-label hc-label-spaced">حذف العميل</p>
+                <p class="hc-hint">بيشيل العميل من على الجهاز هو ومطالباته المسجلة. باقي العملاء وأرقامهم مش بيتأثروا.</p>
+                <button type="button" class="hc-btn hc-btn-danger" id="hc-form-delete">حذف العميل</button>
+                <div id="hc-delete-confirm"></div>
+            </div>`}
         </section>`;
 
     main.querySelectorAll('[data-clear-tier]').forEach((button) => {
@@ -769,20 +774,62 @@ function renderClientForm() {
     const deleteButton = document.getElementById('hc-form-delete');
     if (deleteButton) {
         deleteButton.addEventListener('click', () => {
-            if (!window.confirm('تحذف العميل ده من القائمة على الجهاز؟')) return;
-            const id = client.id;
-            state.clients = state.clients.filter((c) => c.id !== id);
-            save(KEYS.clients, state.clients);
-            const rows = Object.assign({}, state.ledger);
-            delete rows[id];
-            state.ledger = rows;
-            save(KEYS.ledger, state.ledger);
-            if (state.calc.clientId === id) state.calc.clientId = state.clients[0] ? state.clients[0].id : null;
-            state.editing = null;
-            updateFact();
-            renderTab();
+            const box = document.getElementById('hc-delete-confirm');
+            if (!box) return;
+            if (box.dataset.open === '1') {
+                box.innerHTML = '';
+                box.dataset.open = '0';
+                return;
+            }
+            const row = rowFor(client.id);
+            const payments = Array.isArray(row.payments) ? row.payments : [];
+            const hasEntry = !!(row.entry && row.entry.due !== null && row.entry.due !== undefined);
+            const parts = [];
+            if (hasEntry) parts.push('المطالبة المسجلة');
+            if (payments.length) parts.push(`${payments.length} دفعة مسجلة`);
+            const what = parts.length ? `هو و${parts.join(' و')}` : 'من على الجهاز (ومفيش مطالبات مسجلة عليه)';
+            box.dataset.open = '1';
+            box.innerHTML = `<div class="hc-confirm">
+                <p class="hc-confirm-title">تأكيد الحذف</p>
+                <p class="hc-confirm-text">هتحذف العميل «${esc(client.name)}»${client.code ? ` (كود ${esc(client.code)})` : ''} ${what}. الحذف مفيش رجوع فيه، وباقي العملاء وشرايحهم وأرقامهم مش هتتأثر.</p>
+                <button type="button" class="hc-btn hc-btn-danger" id="hc-delete-yes">أيوه، امسح العميل</button>
+                <button type="button" class="hc-btn hc-btn-ghost" id="hc-delete-no">لأ، رجوع</button>
+            </div>`;
+            document.getElementById('hc-delete-no').addEventListener('click', () => {
+                box.innerHTML = '';
+                box.dataset.open = '0';
+                document.getElementById('hc-form-delete').focus();
+            });
+            document.getElementById('hc-delete-yes').addEventListener('click', () => deleteClient(client.id));
+            box.scrollIntoView({ block: 'center' });
         });
     }
+}
+
+function deleteClient(id) {
+    const client = state.clients.find((c) => c.id === id);
+    if (!client) return;
+    const name = client.name;
+    state.clients = state.clients.filter((c) => c.id !== id);
+    save(KEYS.clients, state.clients);
+    const rows = Object.assign({}, state.ledger);
+    delete rows[id];
+    state.ledger = rows;
+    save(KEYS.ledger, state.ledger);
+    if (state.calc.clientId === id || !state.clients.some((c) => c.id === state.calc.clientId)) {
+        const next = state.clients[0] || null;
+        state.calc.clientId = next ? next.id : null;
+        state.calc.method = next && next.methodKey ? next.methodKey : state.calc.method;
+        state.calc.methodAmount = '';
+        state.calc.local = '';
+        state.calc.claim = '';
+        state.calc.amount = '';
+    }
+    state.editing = null;
+    state.tab = 'clients';
+    updateFact();
+    renderTab();
+    flash('ok', `<div>تم حذف العميل «${esc(name)}»</div><div class="hc-banner-sub">اتشال من على الجهاز هو ومطالباته. باقي العملاء زي ما هم، والعدد الحالي ${state.clients.length} عميل.</div>`);
 }
 
 /* ---------- استيراد العملاء ---------- */
