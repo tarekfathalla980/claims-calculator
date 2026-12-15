@@ -206,6 +206,7 @@ function renderShell() {
                 <button type="button" data-tab="clients" class="hc-nav-btn">العملاء</button>
                 <button type="button" data-tab="settings" class="hc-nav-btn">الإعدادات</button>
             </nav>
+            <div id="hc-ticker-slot"></div>
             <main id="hc-main"></main>
         </div>`;
 
@@ -234,7 +235,9 @@ function flash(kind, html) {
     box.className = `hc-banner ${kind === 'ok' ? 'hc-banner-ok' : 'hc-banner-err'}`;
     box.setAttribute('role', kind === 'ok' ? 'status' : 'alert');
     box.innerHTML = html;
-    main.parentNode.insertBefore(box, main);
+    const slot = document.getElementById('hc-ticker-slot');
+    if (slot && slot.parentNode === main.parentNode) main.parentNode.insertBefore(box, slot);
+    else main.parentNode.insertBefore(box, main);
     try {
         box.scrollIntoView({ block: 'start', behavior: 'smooth' });
     } catch (error) {
@@ -244,6 +247,7 @@ function flash(kind, html) {
 
 function renderTab() {
     clearFlash();
+    renderTicker();
     app.querySelectorAll('[data-tab]').forEach((button) => {
         button.setAttribute('aria-current', button.dataset.tab === state.tab ? 'page' : 'false');
     });
@@ -252,6 +256,85 @@ function renderTab() {
         if (state.editing) renderClientForm();
         else renderClients();
     } else renderSettings();
+}
+
+/* ---------- شريط ملخص المطالبات المتحرك ---------- */
+
+function claimsLabel(count) {
+    if (!count) return 'مفيش مطالبات';
+    if (count === 1) return 'مطالبة واحدة';
+    if (count === 2) return 'مطالبتين';
+    if (count <= 10) return `${count} مطالبات`;
+    return `${count} مطالبة`;
+}
+
+function tickerRows() {
+    return state.clients
+        .map((client) => {
+            const row = rowFor(client.id);
+            const payments = Array.isArray(row.payments) ? row.payments : [];
+            const paid = payments.reduce((sum, p) => sum + (parseNum(p.amount) || 0), 0);
+            const hasEntry = !!(row.entry && row.entry.due !== null && row.entry.due !== undefined);
+            const total = hasEntry ? row.entry.due : 0;
+            const open = total - paid > 0 ? total - paid : 0;
+            return { id: client.id, name: client.name, count: hasEntry ? 1 : 0, total, paid, open, has: hasEntry || paid > 0 };
+        })
+        .filter((row) => row.has);
+}
+
+function renderTicker() {
+    const slot = document.getElementById('hc-ticker-slot');
+    if (!slot) return;
+    if (state.tab !== 'calc' || !state.unlocked) {
+        slot.innerHTML = '';
+        slot.dataset.sig = '';
+        return;
+    }
+    const rows = tickerRows();
+    const sig = JSON.stringify([state.clients.length, rows.map((r) => [r.id, r.count, r.total, r.paid, r.open])]);
+    if (slot.dataset.sig === sig) return;
+    slot.dataset.sig = sig;
+
+    if (!state.clients.length) {
+        slot.innerHTML = '<div class="hc-ticker hc-ticker-empty"><span class="hc-ticker-note">مفيش عملاء لسه، فمفيش مطالبات تتلخص.</span></div>';
+        return;
+    }
+    if (!rows.length) {
+        slot.innerHTML = '<div class="hc-ticker hc-ticker-empty"><span class="hc-ticker-note">مفيش مطالبات مسجلة لسه. أول ما تحسب مطالبة لعميل هتلاقيها هنا.</span></div>';
+        return;
+    }
+
+    const items = rows.map((row) => `<button type="button" class="hc-ticker-item" data-tick="${esc(row.id)}">
+            <span class="hc-ticker-name">${esc(row.name)}</span>
+            <span class="hc-ticker-chip">${claimsLabel(row.count)}</span>
+            <span class="hc-ticker-chip">القيمة <bdi>${fmt(row.total)}</bdi></span>
+            <span class="hc-ticker-chip">المسدد <bdi>${fmt(row.paid)}</bdi></span>
+            <span class="hc-ticker-chip${row.open > 0 ? ' hc-ticker-open' : ''}">المفتوح <bdi>${fmt(row.open)}</bdi></span>
+        </button>`).join('');
+
+    const reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    const seconds = Math.max(24, rows.length * 6);
+    slot.innerHTML = `<div class="hc-ticker${reduce ? ' hc-ticker-static' : ''}" aria-label="ملخص مطالبات العملاء">
+        <div class="hc-ticker-track"${reduce ? '' : ` style="animation-duration:${seconds}s"`}>
+            <span class="hc-ticker-seq">${items}</span>${reduce ? '' : `<span class="hc-ticker-seq" aria-hidden="true">${items}</span>`}
+        </div>
+    </div>`;
+
+    slot.querySelectorAll('[data-tick]').forEach((button) => {
+        button.addEventListener('click', () => {
+            const client = state.clients.find((c) => c.id === button.dataset.tick);
+            if (!client) return;
+            state.calc.clientId = client.id;
+            if (client.methodKey) state.calc.method = client.methodKey;
+            state.tab = 'calc';
+            renderTab();
+            try {
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            } catch (error) {
+                window.scrollTo(0, 0);
+            }
+        });
+    });
 }
 
 /* ---------- الحساب ---------- */
@@ -528,6 +611,7 @@ function currentEntry(result) {
 function writeRow(id, row) {
     state.ledger = Object.assign({}, state.ledger, { [id]: row });
     save(KEYS.ledger, state.ledger);
+    renderTicker();
 }
 
 function scheduleSave() {
