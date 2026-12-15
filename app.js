@@ -85,6 +85,7 @@ function renderGateSetup(message) {
             <div class="hc-gate-card">
                 <h1 class="hc-gate-title">حاسبة المطالبات</h1>
                 <p class="hc-gate-text">أول مرة تفتح التطبيق، اعمل كود دخول خاص بك. الكود بيتحفظ على الجهاز ده بس، ومحدش يعرفو غيرك، ومفيش أي كود جاهز في التطبيق.</p>
+                <p class="hc-notice hc-notice-compact">بياناتك بتتحفظ على الموبايل ده بس. مسح بيانات المتصفح أو شيل التطبيق بيمسحها معاهم.</p>
                 ${message ? `<p class="hc-gate-error">${esc(message)}</p>` : ''}
                 <label class="hc-field" for="gate-new">
                     <span class="hc-label">الكود الجديد</span>
@@ -283,6 +284,7 @@ function renderCalc() {
             <section class="hc-group">
                 <h2 class="hc-group-title">ابدأ بأول عميل</h2>
                 <p class="hc-hint">ضيف عميل واكتب اسمه وكوده وكود الضم وطريقة السداد، وبعدها شرايح الديل: مبلغ كل شريحة ونسبتها. تقدر تسيب شريحة أو اتنين فاضيين وتكمّلهم بعدين.</p>
+                <p class="hc-notice hc-notice-compact">كل اللي بتكتبه بيتحفظ على الموبايل ده بس، ومحدش تاني بيشوفه.</p>
                 <button type="button" class="hc-btn hc-btn-primary" id="hc-first-client">ضيف أول عميل</button>
                 <label class="hc-btn hc-btn-ghost hc-file">
                     استيراد ملف العملاء
@@ -956,7 +958,11 @@ function renderSettings() {
         </section>
         <section class="hc-group">
             <h2 class="hc-group-title">القفل والبيانات</h2>
-            <p class="hc-hint">التطبيق مقفول بكود انت اللي عملته${gate && gate.at ? ` في ${formatDate(new Date(gate.at).toISOString().slice(0, 10))}` : ''}. الأسماء والشرائح والمطالبات كلها محفوظة على الجهاز ده بس، ومفيش حاجة بتتبعت لأي سيرفر.</p>
+            <div class="hc-notice">
+                <p class="hc-notice-title">بياناتك محفوظة على الجهاز ده بس</p>
+                <p class="hc-notice-text">كل العملاء والمطالبات اللي بتكتبها بتتخزن على الموبايل ده، ومحدش تاني بيشوفها، ومفيش حاجة بتتبعت لأي مكان. لو مسحت بيانات المتصفح أو شلت التطبيق، البيانات دي بتتمسح معاهم.</p>
+            </div>
+            <p class="hc-hint">التطبيق مقفول بكود انت اللي عملته${gate && gate.at ? ` في ${formatDate(new Date(gate.at).toISOString().slice(0, 10))}` : ''}.</p>
             <button type="button" class="hc-btn hc-btn-primary" id="hc-lock">اقفل التطبيق</button>
             <p class="hc-hint">لو نسيت الكود، امسحه من شاشة القفل واعمل كود جديد. المسح بيمسح المطالبات المسجلة على الجهاز.</p>
         </section>`;
