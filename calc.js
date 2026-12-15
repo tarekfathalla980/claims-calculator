@@ -62,12 +62,15 @@ export function targetsFor(client, clients) {
     return (holder || client).t;
 }
 
-export function othersNetFor(client, clients, ledger) {
+export function othersNetFor(client, clients, claims, cycle) {
     return groupOf(client, clients)
         .filter((c) => c.id !== client.id)
         .reduce((sum, c) => {
-            const row = ledger[c.id];
-            const amount = row && row.entry ? parseNum(row.entry.methodAmount) : null;
+            const list = (claims && claims[c.id]) || [];
+            if (!list.length) return sum;
+            const same = list.filter((claim) => claim.cycle === cycle);
+            const pick = same.length ? same[same.length - 1] : list[list.length - 1];
+            const amount = pick ? parseNum(pick.methodAmount) : null;
             return sum + (amount === null ? 0 : amount);
         }, 0);
 }
