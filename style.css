@@ -294,3 +294,16 @@ bdi { unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
 }
 .hc-banner-ok { background: #e6f4ee; border-color: #0f6b5f; color: #0b4a42; }
 .hc-banner-err { background: #fdecea; border-color: #b3261e; color: #8c1d18; }
+
+/* حذف عميل */
+.hc-btn-danger { background: #b3261e; color: #fff; font-weight: 600; border-color: #b3261e; }
+.hc-danger { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--line); }
+.hc-confirm {
+    margin-top: 12px;
+    padding: 14px;
+    border: 2px solid #b3261e;
+    border-radius: 14px;
+    background: #fdecea;
+}
+.hc-confirm-title { margin: 0 0 6px; font-size: 16px; font-weight: 700; color: #8c1d18; }
+.hc-confirm-text { margin: 0; font-size: 15px; line-height: 1.75; color: #5a1a16; }
