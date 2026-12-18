@@ -1,8 +1,17 @@
 import { SEED_CLIENTS, METHODS } from './clients.js';
 import { parseNum, fmt, pctText, formatDate, cutoffDate, whenFor, groupOf, targetsFor, othersNetFor, compute } from './calc.js';
 import { readGate, setCode, checkCode, clearGate } from './gate.js';
+import { entriesFor, totalFor, lastDateFor, dealFor } from './withdrawals.js';
 
-const KEYS = { clients: 'hc.clients.v1', ledger: 'hc.ledger.v1', claims: 'hc.claims.v2', migrated: 'hc.claims.migrated', cycle: 'hc.cycle.v1' };
+const KEYS = {
+    clients: 'hc.clients.v1',
+    ledger: 'hc.ledger.v1',
+    claims: 'hc.claims.v2',
+    migrated: 'hc.claims.migrated',
+    cycle: 'hc.cycle.v1',
+    withdrawals: 'hc.withdrawals.v1',
+    wd: 'hc.wd.v1',
+};
 const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
 
 function load(key, fallback) {
@@ -51,6 +60,8 @@ const state = {
     filter: '',
     openId: null,
     calc: { clientId: null, claimId: null, method: 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '' },
+    withdrawals: {},
+    wd: { clientId: null, filter: '', amount: '', date: todayISO(), total: '', setOpen: false },
     unlocked: false,
     saveTimer: null,
 };
@@ -172,7 +183,17 @@ function unlock() {
     state.cycle = load(KEYS.cycle, '2026-12');
     migrateClaims();
     state.claims = load(KEYS.claims, {}) || {};
+    state.withdrawals = load(KEYS.withdrawals, {}) || {};
     state.tab = 'calc';
+    const lastWd = load(KEYS.wd, null);
+    state.wd = {
+        clientId: lastWd && lastWd.last && state.clients.some((c) => c.id === lastWd.last) ? lastWd.last : null,
+        filter: '',
+        amount: '',
+        date: todayISO(),
+        total: '',
+        setOpen: false,
+    };
     const first = state.clients[0];
     state.calc = { clientId: first ? first.id : null, claimId: null, method: 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '' };
     if (first) state.calc = Object.assign(state.calc, entryFor(first));
@@ -184,6 +205,8 @@ function lock() {
     state.unlocked = false;
     state.clients = [];
     state.claims = {};
+    state.withdrawals = {};
+    state.wd = { clientId: null, filter: '', amount: '', date: todayISO(), total: '', setOpen: false };
     renderGateUnlock();
 }
 
@@ -204,6 +227,7 @@ function renderShell() {
             </header>
             <nav class="hc-nav">
                 <button type="button" data-tab="calc" class="hc-nav-btn">الحساب</button>
+                <button type="button" data-tab="wd" class="hc-nav-btn">مسحوبات</button>
                 <button type="button" data-tab="clients" class="hc-nav-btn">العملاء</button>
                 <button type="button" data-tab="settings" class="hc-nav-btn">الإعدادات</button>
             </nav>
@@ -253,6 +277,7 @@ function renderTab() {
         button.setAttribute('aria-current', button.dataset.tab === state.tab ? 'page' : 'false');
     });
     if (state.tab === 'calc') renderCalc();
+    else if (state.tab === 'wd') renderWithdrawals();
     else if (state.tab === 'clients') {
         if (state.editing) renderClientForm();
         else renderClients();
@@ -821,6 +846,280 @@ function flushEntry() {
     setClaims(client.id, list);
 }
 
+/* ---------- مسحوبات العميل ---------- */
+
+function withdrawalsFor(id) {
+    return entriesFor(state.withdrawals, id);
+}
+
+function setWithdrawals(id, list) {
+    const next = Object.assign({}, state.withdrawals);
+    if (Array.isArray(list) && list.length) next[id] = list;
+    else delete next[id];
+    state.withdrawals = next;
+    save(KEYS.withdrawals, state.withdrawals);
+}
+
+function wdClient() {
+    return state.clients.find((c) => c.id === state.wd.clientId) || null;
+}
+
+function chooseWdClient(id) {
+    state.wd.clientId = id;
+    state.wd.filter = '';
+    state.wd.amount = '';
+    state.wd.total = '';
+    state.wd.setOpen = false;
+    save(KEYS.wd, { last: id });
+    renderWithdrawals();
+}
+
+function tierRowsHtml(tiers, hitValue) {
+    return tiers
+        .map((tier, index) => {
+            const hit = hitValue !== null && tier.v === hitValue;
+            return `<li${hit ? ' class="hc-target-hit"' : ''}><span class="hc-target-label">هدف ${index + 1}</span><bdi>${fmt(tier.v)}</bdi><bdi>${pctText(tier.p)}</bdi></li>`;
+        })
+        .join('');
+}
+
+function renderWithdrawals() {
+    const main = document.getElementById('hc-main');
+    if (!state.clients.length) {
+        main.innerHTML = `
+            <section class="hc-group">
+                <h2 class="hc-group-title">مسحوبات العميل</h2>
+                <p class="hc-hint">الشاشة دي بتحسب للعميل إجمالي مسحوباته، والشريحة اللي وصلها، ونسبة الديل، وحقّق الديل ولا لأ. لازم يكون فيه عميل مسجل الأول.</p>
+                <button type="button" class="hc-btn hc-btn-primary" id="hc-wd-add-client">ضيف أول عميل</button>
+                <label class="hc-btn hc-btn-ghost hc-file">
+                    استيراد ملف العملاء
+                    <input type="file" id="hc-wd-import" />
+                </label>
+            </section>`;
+        document.getElementById('hc-wd-add-client').addEventListener('click', () => {
+            state.editing = 'new';
+            state.tab = 'clients';
+            renderTab();
+        });
+        document.getElementById('hc-wd-import').addEventListener('change', async (event) => {
+            const input = event.target;
+            const file = input.files && input.files[0];
+            if (!file) return;
+            const result = await importClientsFile(file);
+            input.value = '';
+            if (result.error) {
+                flash('err', `<div>مفيش استيراد</div><div class="hc-banner-sub">${esc(result.error)}</div>`);
+                return;
+            }
+            renderWithdrawals();
+            flash('ok', `<div>تم استيراد ${result.total} عميل من الملف</div><div class="hc-banner-sub">اختار العميل من القايمة.</div>`);
+        });
+        return;
+    }
+
+    const client = wdClient();
+
+    if (!client) {
+        const needle = state.wd.filter.trim().toLowerCase();
+        const shown = state.clients.filter((c) => {
+            if (!needle) return true;
+            return c.name.toLowerCase().includes(needle) || String(c.code).includes(needle);
+        });
+        main.innerHTML = `
+            <section class="hc-group">
+                <h2 class="hc-group-title">مسحوبات العميل</h2>
+                <p class="hc-hint">اختار العميل، وبعدها سجّل مسحوباته — الشاشة تحسب الشريحة اللي وصلها ونسبة الديل ومبلغه، وحقّق الديل ولا لأ.</p>
+                ${field('دور على عميل', 'hc-wd-filter', state.wd.filter)}
+                <p class="hc-count">${shown.length} من ${state.clients.length} عميل</p>
+                <div class="hc-pick-list">
+                    ${shown.map((c) => {
+                        const total = totalFor(withdrawalsFor(c.id));
+                        return `<button type="button" class="hc-pick" data-wd-pick="${esc(c.id)}">
+                            <span class="hc-pick-name">${esc(c.name)}</span>
+                            <span class="hc-pick-meta">${total > 0 ? `مسحوبات <bdi>${fmt(total)}</bdi>` : (c.code ? `كود ${esc(c.code)}` : 'من غير كود')}</span>
+                        </button>`;
+                    }).join('')}
+                </div>
+            </section>`;
+
+        const filterInput = document.getElementById('hc-wd-filter');
+        filterInput.addEventListener('input', (event) => {
+            state.wd.filter = event.target.value;
+            const pos = event.target.selectionStart;
+            renderWithdrawals();
+            const next = document.getElementById('hc-wd-filter');
+            next.focus();
+            next.setSelectionRange(pos, pos);
+        });
+        main.querySelectorAll('[data-wd-pick]').forEach((button) => {
+            button.addEventListener('click', () => chooseWdClient(button.dataset.wdPick));
+        });
+        return;
+    }
+
+    const entries = withdrawalsFor(client.id);
+    const result = dealFor(client, state.clients, state.withdrawals);
+    const lastDate = lastDateFor(entries);
+    const tierHit = result.tierValue;
+
+    main.innerHTML = `
+        <section class="hc-group">
+            <div class="hc-form-head">
+                <h2 class="hc-group-title">مسحوبات العميل</h2>
+                <button type="button" class="hc-link" id="hc-wd-change">تغيير العميل</button>
+            </div>
+            <p class="hc-wd-name">${esc(client.name)}${client.code ? ` · كود ${esc(client.code)}` : ''}${client.merge.trim() ? ` · ضم ${esc(client.merge)}` : ''}</p>
+            ${result.tiers.length
+                ? `<ul class="hc-targets">${tierRowsHtml(result.tiers, tierHit)}</ul>`
+                : '<p class="hc-note hc-note-warn">مفيش شرايح مسجلة للعميل ده، فالديل هيطلع صفر. اكتب الشرايح من تبويب العملاء.</p>'}
+            <button type="button" class="hc-link" id="hc-wd-edit">عدّل الشرايح من تبويب العملاء</button>
+        </section>
+
+        <section class="hc-group">
+            <h2 class="hc-group-title">تسجيل المسحوبات</h2>
+            <div class="hc-wd-total">
+                <span class="hc-wd-total-label">إجمالي المسحوبات</span>
+                <span class="hc-wd-total-value"><bdi>${fmt(result.own)}</bdi></span>
+            </div>
+            <p class="hc-hint">${entries.length
+                ? `آخر تحديث ${formatDate(lastDate)} · ${entries.length === 1 ? 'تسجيل واحد' : `${entries.length} تسجيل`}`
+                : 'مفيش مسحوبات مسجلة للعميل ده لسه.'}</p>
+            <div class="hc-pair">
+                ${field('المسحوب الجديد', 'hc-wd-amount', state.wd.amount, { inputmode: 'decimal', ltr: true })}
+                <label class="hc-field" for="hc-wd-date">
+                    <span class="hc-label">تاريخ المسحوب</span>
+                    <input id="hc-wd-date" type="date" class="hc-input hc-ltr" value="${esc(state.wd.date)}" />
+                </label>
+            </div>
+            <button type="button" class="hc-btn hc-btn-primary" id="hc-wd-add">ضيف المسحوب</button>
+            <button type="button" class="hc-btn hc-btn-ghost" id="hc-wd-set-toggle">اكتب الإجمالي بإيدك</button>
+            <div id="hc-wd-set-box"></div>
+            <ul class="hc-payments">
+                ${entries.slice().reverse().map((entry) => {
+                    const amount = parseNum(entry.amount) || 0;
+                    return `<li>
+                        <span>${esc(formatDate(entry.date))}</span>
+                        <bdi${amount < 0 ? ' class="hc-wd-minus"' : ''}>${fmt(amount)}</bdi>
+                        ${entry.note ? `<span class="hc-wd-note">${esc(entry.note)}</span>` : ''}
+                        <button type="button" class="hc-link" data-del-wd="${esc(entry.id)}">امسح</button>
+                    </li>`;
+                }).join('')}
+            </ul>
+        </section>
+
+        <section class="hc-group">
+            <h2 class="hc-group-title">النتيجة</h2>
+            <dl class="hc-result">
+                <div class="hc-row"><dt>مسحوبات العميل النهائية</dt><dd><bdi>${fmt(result.own)}</bdi></dd></div>
+                <div class="hc-row"><dt>الشريحة المحققة</dt><dd>${result.rate === null
+                    ? 'أقل من أول شريحة'
+                    : `<bdi>${fmt(result.tierValue)}</bdi> بنسبة <bdi>${pctText(result.rate)}</bdi>`}</dd></div>
+                <div class="hc-row"><dt>نسبة الديل</dt><dd>${result.rate === null ? 'صفر' : pctText(result.rate)}</dd></div>
+                <div class="hc-row hc-row-total"><dt>مبلغ الديل</dt><dd><bdi>${fmt(result.deal)}</bdi></dd></div>
+            </dl>
+            <p class="hc-wd-status ${result.achieved ? 'hc-wd-ok' : 'hc-wd-no'}">${result.achieved
+                ? `الديل محقق — نسبة ${pctText(result.rate)} على مسحوبات ${fmt(result.own)}`
+                : 'الديل مش محقق لسه'}</p>
+            ${result.tiers.length === 0
+                ? ''
+                : result.nextValue !== null
+                    ? `<p class="hc-hint">باقي <bdi>${fmt(result.remaining)}</bdi> للشريحة الجاية (<bdi>${pctText(result.nextPct)}</bdi> عند <bdi>${fmt(result.nextValue)}</bdi>)</p>`
+                    : result.atTop
+                        ? '<p class="hc-hint">وصل لآخر شريحة، مفيش شريحة أعلى منها.</p>'
+                        : ''}
+            <p class="hc-hint">مبلغ الديل = نسبة الشريحة × مسحوبات العميل.</p>
+            ${result.others > 0
+                ? `<p class="hc-hint">فيه حسابات ضم بتتحسب معاه في الشريحة: مجموع مسحوباتهم <bdi>${fmt(result.others)}</bdi>، والمجموع اللي الشريحة بتتحسب عليه <bdi>${fmt(result.groupTotal)}</bdi>.</p>`
+                : ''}
+        </section>`;
+
+    document.getElementById('hc-wd-change').addEventListener('click', () => {
+        state.wd.clientId = null;
+        state.wd.filter = '';
+        renderWithdrawals();
+    });
+    document.getElementById('hc-wd-edit').addEventListener('click', () => {
+        state.editing = client.id;
+        state.tab = 'clients';
+        renderTab();
+    });
+
+    document.getElementById('hc-wd-amount').addEventListener('input', (event) => {
+        state.wd.amount = event.target.value;
+    });
+    document.getElementById('hc-wd-date').addEventListener('change', (event) => {
+        state.wd.date = event.target.value;
+    });
+
+    document.getElementById('hc-wd-add').addEventListener('click', () => {
+        const amount = parseNum(state.wd.amount);
+        if (amount === null || amount <= 0) {
+            flash('err', '<div>اكتب مبلغ المسحوب الأول</div><div class="hc-banner-sub">المبلغ لازم يكون رقم أكبر من صفر.</div>');
+            return;
+        }
+        const date = state.wd.date || todayISO();
+        const list = withdrawalsFor(client.id).slice();
+        list.push({ id: `wd-${Date.now()}`, date, amount: String(amount) });
+        setWithdrawals(client.id, list);
+        state.wd.amount = '';
+        renderWithdrawals();
+        flash('ok', `<div>اتسجل مسحوب <bdi>${fmt(amount)}</bdi> بتاريخ ${formatDate(date)}</div><div class="hc-banner-sub">إجمالي مسحوبات ${esc(client.name)} بقى <bdi>${fmt(totalFor(withdrawalsFor(client.id)))}</bdi></div>`);
+    });
+
+    document.getElementById('hc-wd-set-toggle').addEventListener('click', () => {
+        state.wd.setOpen = !state.wd.setOpen;
+        state.wd.total = state.wd.setOpen ? String(totalFor(withdrawalsFor(client.id))) : '';
+        renderWithdrawals();
+        const box = document.getElementById('hc-wd-total-input');
+        if (box) {
+            box.focus();
+            box.select();
+        }
+    });
+
+    if (state.wd.setOpen) {
+        document.getElementById('hc-wd-set-box').innerHTML = `
+            ${field('الإجمالي اللي انت عارفه', 'hc-wd-total-input', state.wd.total, { inputmode: 'decimal', ltr: true })}
+            <button type="button" class="hc-btn hc-btn-primary" id="hc-wd-total-save">احفظ الإجمالي</button>
+            <p class="hc-hint">لو الرقم مختلف عن المسجل، التطبيق بيسجل سطر «تعديل» بالفرق، والإجمالي يبقى زي ما كتبته.</p>`;
+        document.getElementById('hc-wd-total-input').addEventListener('input', (event) => {
+            state.wd.total = event.target.value;
+        });
+        document.getElementById('hc-wd-total-save').addEventListener('click', () => {
+            const target = parseNum(state.wd.total);
+            if (target === null || target < 0) {
+                flash('err', '<div>الإجمالي مش رقم صحيح</div>');
+                return;
+            }
+            const current = totalFor(withdrawalsFor(client.id));
+            const diff = target - current;
+            if (Math.abs(diff) < 0.0001) {
+                state.wd.setOpen = false;
+                state.wd.total = '';
+                renderWithdrawals();
+                return;
+            }
+            const list = withdrawalsFor(client.id).slice();
+            list.push({ id: `wd-${Date.now()}`, date: todayISO(), amount: String(diff), note: 'تعديل' });
+            setWithdrawals(client.id, list);
+            state.wd.setOpen = false;
+            state.wd.total = '';
+            renderWithdrawals();
+            flash('ok', `<div>الإجمالي بقى <bdi>${fmt(target)}</bdi></div><div class="hc-banner-sub">اتسجل سطر تعديل بالفرق <bdi>${fmt(diff)}</bdi>.</div>`);
+        });
+    }
+
+    main.querySelectorAll('[data-del-wd]').forEach((button) => {
+        button.addEventListener('click', () => {
+            const list = withdrawalsFor(client.id).slice();
+            const found = list.find((entry) => entry.id === button.dataset.delWd);
+            setWithdrawals(client.id, list.filter((entry) => entry.id !== button.dataset.delWd));
+            renderWithdrawals();
+            flash('ok', `<div>اتشال تسجيل مسحوب <bdi>${fmt(found ? parseNum(found.amount) || 0 : 0)}</bdi></div><div class="hc-banner-sub">إجمالي مسحوبات ${esc(client.name)} بقى <bdi>${fmt(totalFor(withdrawalsFor(client.id)))}</bdi></div>`);
+        });
+    });
+}
+
 /* ---------- العملاء ---------- */
 
 function methodLabel(key) {
@@ -1097,6 +1396,11 @@ function deleteClient(id) {
     delete nextClaims[id];
     state.claims = nextClaims;
     save(KEYS.claims, state.claims);
+    const nextWd = Object.assign({}, state.withdrawals);
+    delete nextWd[id];
+    state.withdrawals = nextWd;
+    save(KEYS.withdrawals, state.withdrawals);
+    if (state.wd.clientId === id) state.wd.clientId = null;
     if (state.calc.clientId === id || !state.clients.some((c) => c.id === state.calc.clientId)) {
         const next = state.clients[0] || null;
         state.calc.clientId = next ? next.id : null;
