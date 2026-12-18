@@ -399,13 +399,16 @@ bdi { unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
 .hc-wd-total-value { font-size: 26px; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
 
 .hc-wd-status {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
     margin: 12px 0 0;
     padding: 12px 14px;
     border-radius: 12px;
-    font-size: 15px;
-    font-weight: 700;
     line-height: 1.6;
 }
+.hc-wd-status-main { font-size: 16px; font-weight: 700; }
+.hc-wd-status-sub { font-size: 14px; font-weight: 500; opacity: 0.9; }
 .hc-wd-ok { background: #e6f4ee; border: 1px solid #0f6b5f; color: #0b4a42; }
 .hc-wd-no { background: var(--warn-soft); border: 1px solid #d9a860; color: var(--warn); }
 

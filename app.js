@@ -1017,9 +1017,14 @@ function renderWithdrawals() {
                 <div class="hc-row"><dt>نسبة الديل</dt><dd>${result.rate === null ? 'صفر' : pctText(result.rate)}</dd></div>
                 <div class="hc-row hc-row-total"><dt>مبلغ الديل</dt><dd><bdi>${fmt(result.deal)}</bdi></dd></div>
             </dl>
-            <p class="hc-wd-status ${result.achieved ? 'hc-wd-ok' : 'hc-wd-no'}">${result.achieved
-                ? `الديل محقق — نسبة ${pctText(result.rate)} على مسحوبات ${fmt(result.own)}`
-                : 'الديل مش محقق لسه'}</p>
+            <p class="hc-wd-status ${result.achieved ? 'hc-wd-ok' : 'hc-wd-no'}">
+                <span class="hc-wd-status-main">${result.achieved ? 'الديل محقق' : 'الديل مش محقق لسه'}</span>
+                <span class="hc-wd-status-sub">${result.achieved
+                    ? `نسبة ${pctText(result.rate)} على مسحوبات ${fmt(result.own)}`
+                    : result.tiers.length
+                        ? `أول شريحة عند ${fmt(result.tiers[0].v)} بنسبة ${pctText(result.tiers[0].p)}`
+                        : 'مفيش شرايح مسجلة'}</span>
+            </p>
             ${result.tiers.length === 0
                 ? ''
                 : result.nextValue !== null
