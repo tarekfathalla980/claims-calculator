@@ -8,6 +8,7 @@
     --accent: #73a89a;
     --accent-cta: #0f766e;
     --accent-soft: rgba(115, 168, 154, 0.18);
+    --chip: #e8eef5;
     --warn: #8a5a12;
     --warn-soft: #fdf3e2;
     --danger: #ed313e;
@@ -23,6 +24,7 @@
         --accent: #73a89a;
         --accent-cta: #0f766e;
         --accent-soft: rgba(115, 168, 154, 0.18);
+        --chip: #1f2a34;
         --warn: #e2b872;
         --warn-soft: rgba(226, 184, 114, 0.14);
         --danger: #ed313e;
@@ -347,7 +349,7 @@ bdi { unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
     margin: 0 0 14px;
     height: 54px;
     border-radius: 12px;
-    background: #fff;
+    background: var(--card);
     border: 1px solid var(--line);
     overflow: hidden;
     position: relative;
@@ -370,16 +372,21 @@ bdi { unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
     white-space: nowrap;
     cursor: pointer;
 }
-.hc-ticker-item:active { background: #f2f7f5; }
-.hc-ticker-name { font-size: 14px; font-weight: 700; }
+.hc-ticker-item:active { background: var(--chip); }
+.hc-ticker-name { font-size: 15px; font-weight: 700; color: var(--ink); }
 .hc-ticker-chip {
     font-size: 12.5px;
-    color: var(--ink2);
-    background: #f4f1ea;
+    font-weight: 600;
+    color: var(--ink);
+    background: var(--chip);
     border-radius: 999px;
     padding: 4px 9px;
 }
+.hc-ticker-chip bdi { color: var(--ink); font-weight: 700; }
 .hc-ticker-open { color: #8c1d18; background: #fdecea; }
+@media (prefers-color-scheme: dark) {
+    .hc-ticker-open { color: #ff9b95; background: rgba(237, 49, 62, 0.16); }
+}
 @keyframes hc-tick { from { transform: translateX(0); } to { transform: translateX(50%); } }
 .hc-ticker-static { overflow-x: auto; }
 .hc-ticker-static .hc-ticker-track { animation: none; }
@@ -396,7 +403,7 @@ bdi { unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
     border: 1px solid var(--line);
     border-radius: 12px;
     margin-bottom: 8px;
-    background: #fffdf9;
+    background: var(--card);
 }
 .hc-claim-line { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
 .hc-claim-month { font-weight: 700; font-size: 14px; }
