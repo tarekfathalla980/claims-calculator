@@ -337,12 +337,15 @@ bdi { unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
     margin: 0 0 12px;
     padding: 12px 14px;
     border-radius: 12px;
-    background: #eef6f4;
-    border: 1px solid #cfe3dd;
+    background: var(--chip);
+    border: 1px solid var(--line);
 }
-.hc-notice-title { margin: 0 0 4px; font-size: 15px; font-weight: 700; color: #0b4a42; }
-.hc-notice-text { margin: 0; font-size: 14px; line-height: 1.75; color: #2f3a37; }
-.hc-notice-compact { margin: 10px 0 0; font-size: 13px; line-height: 1.7; color: #3d4a46; }
+.hc-notice-title { margin: 0 0 4px; font-size: 15px; font-weight: 700; color: var(--ink); }
+.hc-notice-text { margin: 0; font-size: 14px; line-height: 1.75; color: var(--ink2); }
+.hc-notice-compact { margin: 10px 0 0; font-size: 13px; line-height: 1.7; color: var(--ink2); }
+.hc-notice-danger { background: rgba(237, 49, 62, 0.10); border-color: rgba(237, 49, 62, 0.35); }
+.hc-notice-danger .hc-notice-title { color: var(--danger); }
+.hc-notice-danger .hc-notice-text { color: var(--ink); }
 
 /* شريط ملخص المطالبات المتحرك */
 .hc-ticker {

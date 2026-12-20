@@ -77,6 +77,7 @@ const state = {
     contacts: [],
     msg: { edited: false, phone: '', generated: '', from: 'none', note: '' },
     pdf: { items: [], notes: [] },
+    wipeArmed: false,
 };
 
 const app = document.getElementById('app');
@@ -2392,6 +2393,89 @@ function renderPdf() {
 
 /* ---------- الإعدادات ---------- */
 
+function wipeCounts() {
+    let claims = 0;
+    let payments = 0;
+    let withdrawals = 0;
+    Object.keys(state.claims || {}).forEach((id) => {
+        const list = state.claims[id];
+        if (!Array.isArray(list)) return;
+        claims += list.length;
+        list.forEach((claim) => {
+            payments += Array.isArray(claim.payments) ? claim.payments.length : 0;
+        });
+    });
+    Object.keys(state.withdrawals || {}).forEach((id) => {
+        const list = state.withdrawals[id];
+        if (Array.isArray(list)) withdrawals += list.length;
+    });
+    return { claims, payments, withdrawals };
+}
+
+function renderWipeBox() {
+    const box = document.getElementById('hc-wipe-box');
+    if (!box) return;
+    const counts = wipeCounts();
+    if (!state.wipeArmed) {
+        box.innerHTML = `
+            <button type="button" class="hc-btn hc-btn-danger" id="hc-wipe-arm">مسح كل البيانات</button>
+            <p class="hc-hint">${counts.claims || counts.withdrawals
+                ? `على الجهاز دلوقتي: <bdi>${fmt(counts.claims)}</bdi> مطالبة، و<bdi>${fmt(counts.payments)}</bdi> دفعة، و<bdi>${fmt(counts.withdrawals)}</bdi> مسحوب.`
+                : 'مفيش مطالبات ولا مسحوبات محفوظة على الجهاز دلوقتي.'}</p>`;
+        document.getElementById('hc-wipe-arm').addEventListener('click', () => {
+            state.wipeArmed = true;
+            renderWipeBox();
+        });
+        return;
+    }
+    box.innerHTML = `
+        <div class="hc-notice hc-notice-danger">
+            <p class="hc-notice-title">هيتمسح نهائيًا</p>
+            <p class="hc-notice-text"><bdi>${fmt(counts.claims)}</bdi> مطالبة، و<bdi>${fmt(counts.payments)}</bdi> دفعة، و<bdi>${fmt(counts.withdrawals)}</bdi> مسحوب.</p>
+            <p class="hc-notice-text">هيفضل زي ما هو: <bdi>${fmt(state.clients.length)}</bdi> عميل بشرائحهم وطرق السداد، وأرقام الموبايل، وحساب الشركة، وقالب الرسالة.</p>
+        </div>
+        <label class="hc-field" for="hc-wipe-typed">
+            <span class="hc-label">اكتب «مسح» للتأكيد</span>
+            <input id="hc-wipe-typed" class="hc-input" autocomplete="off" />
+        </label>
+        <button type="button" class="hc-btn hc-btn-danger" id="hc-wipe-yes" disabled>أيوه، امسح</button>
+        <button type="button" class="hc-btn hc-btn-ghost" id="hc-wipe-no">إلغاء</button>`;
+    const typed = document.getElementById('hc-wipe-typed');
+    const yes = document.getElementById('hc-wipe-yes');
+    typed.addEventListener('input', () => {
+        yes.disabled = typed.value.trim() !== 'مسح';
+    });
+    document.getElementById('hc-wipe-no').addEventListener('click', () => {
+        state.wipeArmed = false;
+        renderWipeBox();
+    });
+    yes.addEventListener('click', () => {
+        if (typed.value.trim() !== 'مسح') return;
+        wipeAllData();
+    });
+    typed.focus();
+}
+
+function wipeAllData() {
+    const counts = wipeCounts();
+    state.claims = {};
+    save(KEYS.claims, state.claims);
+    save(KEYS.ledger, {});
+    state.withdrawals = {};
+    save(KEYS.withdrawals, state.withdrawals);
+    state.pdf = { items: [], notes: [] };
+    state.wipeArmed = false;
+    state.calc.claimId = null;
+    state.calc.methodAmount = '';
+    state.calc.local = '';
+    state.calc.claim = '';
+    state.calc.amount = '';
+    state.msg = { edited: false, phone: '', generated: '', from: 'none', clientId: null, payload: null };
+    renderSettings();
+    renderTicker();
+    flash('ok', `<div>تم مسح البيانات</div><div class="hc-banner-sub">اتمسح ${fmt(counts.claims)} مطالبة و${fmt(counts.payments)} دفعة و${fmt(counts.withdrawals)} مسحوب. العملاء وأرقامهم وإعدادات الرسالة زي ما هم.</div>`);
+}
+
 function renderSettings() {
     const main = document.getElementById('hc-main');
     const gate = readGate();
@@ -2436,6 +2520,11 @@ function renderSettings() {
             </label>
             <div id="hc-phone-status"></div>
             <p class="hc-hint">عدد الأرقام على الجهاز: <bdi>${state.contacts.length}</bdi></p>
+        </section>
+        <section class="hc-group">
+            <h2 class="hc-group-title">مسح البيانات</h2>
+            <p class="hc-hint">بيمسح المطالبات والدفعات والمسحوبات المحفوظة على الجهاز، ويسيب العملاء بكودهم وشرائحهم وطريقة السداد، وأرقام الموبايل، وحساب الشركة، وقالب الرسالة زي ما هم. مش بيرجع بعد المسح.</p>
+            <div id="hc-wipe-box"></div>
         </section>
         <section class="hc-group">
             <h2 class="hc-group-title">القفل والبيانات</h2>
@@ -2513,6 +2602,7 @@ function renderSettings() {
     });
 
     document.getElementById('hc-lock').addEventListener('click', lock);
+    renderWipeBox();
 }
 
 /* ---------- بدء التشغيل ---------- */
