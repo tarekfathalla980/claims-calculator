@@ -1984,6 +1984,37 @@ async function importPhonesFile(file) {
 
 /* ---------- رفع المطالبات (PDF) ---------- */
 
+let toastTimer = null;
+
+function toast(text, kind) {
+    let box = document.getElementById('hc-toast');
+    if (!box) {
+        box = document.createElement('div');
+        box.id = 'hc-toast';
+        box.setAttribute('role', 'status');
+        box.setAttribute('aria-live', 'polite');
+        document.body.appendChild(box);
+    }
+    box.textContent = text;
+    box.className = `hc-toast hc-toast-show${kind === 'error' ? ' hc-toast-err' : ''}`;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+        box.className = 'hc-toast';
+    }, kind === 'error' ? 3400 : 2000);
+}
+
+function updatePdfSummary() {
+    const slot = document.getElementById('hc-pdf-summary');
+    if (!slot) return;
+    const total = state.pdf.items.length;
+    if (!total) {
+        slot.innerHTML = '';
+        return;
+    }
+    const saved = state.pdf.items.filter((item) => item.saved).length;
+    slot.innerHTML = `<p class="hc-pdf-summary"><span class="hc-pdf-state hc-pdf-state-saved">✓ ${fmt(saved)} محفوظة</span><span class="hc-pdf-state hc-pdf-state-open">✕ ${fmt(total - saved)} لسه</span></p>`;
+}
+
 function pagesLabel(count) {
     if (!count) return 'مفيش صفحات';
     if (count === 1) return 'صفحة واحدة';
@@ -2038,7 +2069,7 @@ function pdfCardHtml(item, index) {
                 ${item.rowName || item.rowCode ? `<p class="hc-pdf-file">في الملف: ${esc(item.rowName || 'من غير اسم')}${item.rowCode ? ` · كود ${esc(item.rowCode)}` : ''}</p>` : ''}
                 <p class="${badge.cls}">${esc(badge.text)}</p>
             </div>
-            ${item.saved ? '<span class="hc-pdf-saved">اتحفظت</span>' : ''}
+            <span class="hc-pdf-state ${item.saved ? 'hc-pdf-state-saved' : 'hc-pdf-state-open'}">${item.saved ? '✓ اتحفظت' : '✕ لسه مش محفوظة'}</span>
         </div>
         <label class="hc-field" for="pdf-client-${index}">
             <span class="hc-label">العميل</span>
@@ -2155,6 +2186,7 @@ function renderPdfCards() {
     if (!box) return;
     box.innerHTML = state.pdf.items.map((item, index) => pdfCardHtml(item, index)).join('');
     bindPdfCards();
+    updatePdfSummary();
 }
 
 function savePdfCard(index) {
@@ -2162,14 +2194,14 @@ function savePdfCard(index) {
     if (!item) return;
     const client = state.clients.find((c) => c.id === item.clientId);
     if (!client) {
-        flash('err', '<div>اختار العميل الأول</div><div class="hc-banner-sub">من غير عميل مش هعرف أحفظ المطالبة.</div>');
+        toast('اختار العميل الأول عشان أقدر أحفظ', 'error');
         return;
     }
     const claim = parseNum(item.claimInput);
     const methodAmount = parseNum(item.methodAmountInput);
     const local = parseNum(item.localInput);
     if (claim === null || claim <= 0 || methodAmount === null || methodAmount <= 0) {
-        flash('err', '<div>الإجمالي ومبلغ الطريقة مطلوبين</div><div class="hc-banner-sub">اكتب الرقمين اللي في المطالبة قبل الحفظ.</div>');
+        toast('الإجمالي ومبلغ الطريقة مطلوبين قبل الحفظ', 'error');
         return;
     }
     const list = claimsFor(client.id).slice();
@@ -2197,7 +2229,8 @@ function savePdfCard(index) {
     item.saved = true;
     item.duplicate = false;
     renderPdfCards();
-    flash('ok', `<div>اتحفظت مطالبة ${esc(client.name)}</div><div class="hc-banner-sub">المطلوب سداده <bdi>${fmt(result.dueRounded === null ? 0 : result.dueRounded)}</bdi> · من ${esc(item.fileName)} ${esc(item.unit || 'صفحة')} ${fmt(item.page)}</div>`);
+    updatePdfSummary();
+    toast(`تم الحفظ · ${client.name}`);
 }
 
 async function handlePdfFiles(event) {
@@ -2329,6 +2362,7 @@ function renderPdf() {
             <div id="hc-pdf-status">
                 ${(state.pdf.notes || []).map((note) => `<p class="hc-pdf-note ${note.kind === 'ok' ? 'hc-pdf-note-ok' : 'hc-pdf-note-err'}">${note.text}</p>`).join('')}
             </div>
+            <div id="hc-pdf-summary"></div>
             ${state.pdf.items.length ? `<button type="button" class="hc-btn hc-btn-ghost" id="hc-pdf-clear">امسح القايمة</button>` : ''}
         </section>
         <div id="hc-pdf-cards"></div>`;

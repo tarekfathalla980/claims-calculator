@@ -521,3 +521,53 @@ bdi { unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
 .hc-pdf-note-ok { color: var(--accent-cta); }
 .hc-pdf-note-err { color: var(--warn); }
 .hc-pdf-result { margin: 10px 0 0; }
+
+/* حالة كل مطالبة في تاب رفع المطالبات */
+.hc-pdf-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+.hc-pdf-state-saved { background: rgba(31, 122, 77, 0.12); color: #1f7a4d; }
+.hc-pdf-state-open { background: rgba(237, 49, 62, 0.10); color: var(--danger); }
+.hc-pdf-summary {
+    display: flex;
+    gap: 8px;
+    margin: 12px 0 0;
+    flex-wrap: wrap;
+}
+@media (prefers-color-scheme: dark) {
+    .hc-pdf-state-saved { background: rgba(52, 168, 110, 0.18); color: #5ecf95; }
+}
+
+/* رسالة قصيرة تختفي لوحدها */
+.hc-toast {
+    position: fixed;
+    inset-inline: 0;
+    bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+    margin: 0 auto;
+    width: fit-content;
+    max-width: 90vw;
+    padding: 12px 20px;
+    border-radius: 999px;
+    background: #2b2521;
+    color: #fff;
+    font-size: 14px;
+    font-weight: 600;
+    box-shadow: 0 6px 20px rgba(16, 24, 40, 0.22);
+    opacity: 0;
+    transform: translateY(12px);
+    transition: opacity 0.18s ease, transform 0.18s ease;
+    pointer-events: none;
+    z-index: 50;
+}
+.hc-toast-show { opacity: 1; transform: translateY(0); }
+@media (prefers-color-scheme: dark) {
+    .hc-toast { background: #eef3f8; color: #182029; }
+}
+.hc-toast-err { background: var(--danger); color: #fff; }
