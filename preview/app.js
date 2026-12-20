@@ -20,7 +20,7 @@ const KEYS = {
     msgPhones: 'hc.msg.phones.v1',
     msgContacts: 'hc.msg.contacts.v1',
 };
-const BUILD = 'preview-v20 · 2026-12-20';
+const BUILD = 'preview-v21 · 2026-12-20';
 const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
 
 function load(key, fallback) {
@@ -2326,6 +2326,7 @@ async function handlePdfFiles(event) {
     if (!files.length) return;
     state.pdf.file = files[0];
     state.pdf.fileName = files[0].name;
+    state.pdf.csv = '';
     const status = document.getElementById('hc-pdf-status');
     if (status) status.innerHTML = '<p class="hc-hint">بقرا الملفات…</p>';
     const notes = [];
@@ -2464,10 +2465,15 @@ async function runCsvConversion() {
         const read = await readPdf(state.pdf.file);
         const analysis = analyze(state.pdf.fileName, read.pages, state.clients);
         if (analysis.scanned) {
-            if (status) {
-                status.textContent = 'الملف ده سكانر (صور مش نص)، فمفيش تحويل أوتوماتيك مضمون للأرقام. الحل: ابعت الملف وأنا أرجعهولك ملف CSV مضبوط، أو سجّل المطالبة بإيدك من الحاسبة.';
+            state.pdf.csv = '';
+            state.pdf.items = [];
+            renderPdf();
+            const scanStatus = document.getElementById('hc-pdf-csv-status');
+            if (scanStatus) {
+                scanStatus.textContent = 'الملف ده سكانر (صور مش نص)، فمفيش تحويل أوتوماتيك مضمون للأرقام. الحل: ابعت الملف وأنا أرجعهولك ملف CSV مضبوط، أو سجّل المطالبة بإيدك من الحاسبة.';
             }
-            if (download) download.hidden = true;
+            const scanDownload = document.getElementById('hc-pdf-csv-download');
+            if (scanDownload) scanDownload.hidden = true;
             return;
         }
         if (!analysis.cards.length) {
