@@ -838,7 +838,7 @@ function updateCalc() {
 function autosizeTextarea(el) {
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight + 12, 1200)}px`;
+    el.style.height = `${Math.min(el.scrollHeight + 24, 1400)}px`;
 }
 
 function phoneSourceText(from, phone) {

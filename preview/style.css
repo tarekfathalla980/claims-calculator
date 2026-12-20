@@ -450,7 +450,8 @@ bdi { unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
     padding: 12px 14px;
     font-size: 15px;
     line-height: 1.95;
-    resize: vertical;
+    resize: none;
+    overflow-y: hidden;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
