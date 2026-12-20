@@ -355,7 +355,7 @@ function renderTicker() {
         </button>`).join('');
 
     const reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-    const seconds = Math.max(24, rows.length * 6);
+    const seconds = Math.max(48, rows.length * 12);
     slot.innerHTML = `<div class="hc-ticker${reduce ? ' hc-ticker-static' : ''}" aria-label="ملخص مطالبات العملاء">
         <div class="hc-ticker-track"${reduce ? '' : ` style="animation-duration:${seconds}s"`}>
             <span class="hc-ticker-seq">${items}</span>${reduce ? '' : `<span class="hc-ticker-seq" aria-hidden="true">${items}</span>`}
