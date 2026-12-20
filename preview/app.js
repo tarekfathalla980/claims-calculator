@@ -600,15 +600,8 @@ function renderCalc() {
             </label>
             <p class="hc-hint">السداد ${when === 'before' ? 'قبل 25' : 'بعد 25'} · آخر يوم لقبل 25 <bdi>${formatDate(cutoffDate(state.cycle))}</bdi></p>
 
-            <p class="hc-label hc-label-spaced">مبالغ طرق السداد (من الجدول)</p>
-            <p class="hc-hint">اكتب مبالغ الطرق الستة مرة واحدة من جدول المطالبة. أول ما تدوس على طريقة السداد فوق، مبلغها بيتعبأ لوحده ويظهر خصم السداد على طول.</p>
-            <div class="hc-amounts">
-                ${METHODS.map((m) => `<label class="hc-field hc-amount-field" for="hc-amt-${m.key}">
-                    <span class="hc-label">${m.label}</span>
-                    <input id="hc-amt-${m.key}" class="hc-input hc-ltr" dir="ltr" inputmode="decimal" autocomplete="off" data-amount="${m.key}" value="${esc((state.calc.amounts && state.calc.amounts[m.key]) || '')}" />
-                </label>`).join('')}
-            </div>
-            ${field('مبلغ الطريقة المستخدم', 'hc-method-amount', state.calc.methodAmount, { inputmode: 'decimal', ltr: true })}
+            ${field('مبلغ الطريقة المستخدم (من جدول المطالبة)', 'hc-method-amount', state.calc.methodAmount, { inputmode: 'decimal', ltr: true })}
+            <p class="hc-hint">المبالغ الست بتيجي من ملف المطالبة. لو المطالبة مش مستوردة أو الطريقة دي ملهاش مبلغ في الجدول، اكتب المبلغ هنا بإيدك.</p>
             <div class="hc-pair">
                 ${field('صافي المطالبة', 'hc-claim', state.calc.claim, { inputmode: 'decimal', ltr: true })}
                 ${field('سعر أساسي (محلي أصناف)', 'hc-local', state.calc.local, { inputmode: 'decimal', ltr: true })}
@@ -701,30 +694,14 @@ function renderCalc() {
                 other.setAttribute('aria-pressed', other.dataset.method === state.calc.method ? 'true' : 'false');
             });
             const saved = (state.calc.amounts && state.calc.amounts[state.calc.method]) || '';
-            if (String(saved).trim()) {
-                state.calc.methodAmount = saved;
-                const used = document.getElementById('hc-method-amount');
-                if (used) used.value = saved;
-            }
-            markAmountFields();
+            state.calc.methodAmount = String(saved).trim();
+            const used = document.getElementById('hc-method-amount');
+            if (used) used.value = state.calc.methodAmount;
             updateCalc();
             scheduleSave();
         });
     });
-    main.querySelectorAll('[data-amount]').forEach((input) => {
-        input.addEventListener('input', (event) => {
-            const key = input.dataset.amount;
-            state.calc.amounts = Object.assign({}, state.calc.amounts, { [key]: event.target.value });
-            if (key === state.calc.method) {
-                state.calc.methodAmount = event.target.value;
-                const used = document.getElementById('hc-method-amount');
-                if (used) used.value = event.target.value;
-            }
-            updateCalc();
-            scheduleSave();
-        });
-    });
-    markAmountFields();
+
 
     document.getElementById('hc-date').addEventListener('change', (event) => {
         state.calc.date = event.target.value;
@@ -791,12 +768,12 @@ function updateCalc() {
                 <div class="hc-row"><dt>سعر أساسي (محلي أصناف)</dt><dd><bdi>${fmt(result.local)}</bdi></dd></div>
                 <div class="hc-row"><dt>خصم الديل (${pctText(result.rate)} من سعر الأساسي)</dt><dd><bdi>${fmt(result.deal)}</bdi></dd></div>
                 <div class="hc-row"><dt>مبلغ الجدول للطريقة</dt><dd><bdi>${fmt(result.methodAmount)}</bdi></dd></div>
-                <div class="hc-row"><dt>الخصم النقدي (للمعرفة فقط)</dt><dd>${result.settle === null ? '—' : `<bdi>${fmt(result.settle)}</bdi>`}</dd></div>
+                <div class="hc-row"><dt>الخصم النقدي لـ ${esc(methodLabel(state.calc.method))} (للمعرفة فقط)</dt><dd>${result.settle === null ? '—' : `<bdi>${fmt(Math.round(result.settle))}</bdi>`}</dd></div>
                 <div class="hc-row hc-row-total"><dt>المطلوب سداده</dt><dd><bdi>${fmt(result.dueRounded === null ? 0 : result.dueRounded)}</bdi></dd></div>
             </dl>
             <p class="hc-hint">صافي المطالبة هو اللي بيحدد الشريحة · خصم الديل = نسبة الشريحة × سعر الأساسي · المطلوب سداده = مبلغ الجدول − خصم الديل</p>
-            <p class="hc-hint">الخصم النقدي = صافي المطالبة − مبلغ الجدول، وللمعرفة بس — مش بيتخصم تاني لأنه أصلاً داخل مبلغ الجدول.</p>
-            ${result.due !== null && result.dueRounded !== null && Math.abs(result.due - result.dueRounded) > 0.0001 ? `<p class="hc-hint">المحسوب قبل التقريب لأقرب 5: <bdi>${fmt(result.due)}</bdi></p>` : ''}
+            <p class="hc-hint">الخصم النقدي لكل طريقة لوحدها = صافي المطالبة − مبلغ جدول الطريقة المختارة، وللمعرفة بس — مش بيتخصم تاني لأنه أصلاً داخل مبلغ الجدول.</p>
+            ${result.due !== null && result.dueRounded !== null && Math.abs(result.due - result.dueRounded) > 0.0001 ? `<p class="hc-hint">المحسوب قبل التقريب لأقرب رقم صحيح: <bdi>${fmt(result.due)}</bdi></p>` : ''}
             ${result.nextValue !== null ? `<p class="hc-hint">باقي <bdi>${fmt(result.remaining)}</bdi> للشريحة الجاية (<bdi>${pctText(result.nextPct)}</bdi> عند <bdi>${fmt(result.nextValue)}</bdi>)</p>` : ''}`;
     }
     document.getElementById('hc-result').innerHTML = resultHtml;
@@ -1190,16 +1167,6 @@ async function sendMessageImage(client, text) {
     } catch (error) {
         flash('err', '<div>مش قادر أجهز الصورة</div><div class="hc-banner-sub">جرّب «نسخ الرسالة» وابعت النص.</div>');
     }
-}
-
-function markAmountFields() {
-    document.querySelectorAll('[data-amount]').forEach((input) => {
-        const field = input.closest('.hc-amount-field');
-        if (!field) return;
-        const active = input.dataset.amount === state.calc.method;
-        field.classList.toggle('hc-amount-active', active);
-        input.setAttribute('aria-current', active ? 'true' : 'false');
-    });
 }
 
 function currentEntry(result) {

@@ -28,7 +28,8 @@ export function fmt(value) {
 }
 
 export function round5(value) {
-    return Math.round(value / 5) * 5;
+    // بقى تقريب لأقرب رقم صحيح (كان لأقرب 5)
+    return Math.round(value);
 }
 
 export function pctText(value) {
