@@ -750,7 +750,10 @@ function renderCalc() {
 function updateCalc() {
     const client = currentClient();
     if (!client) return;
-    const activeClaim = pickClaim(client);
+    // المدفوعات تخص المطالبة المفتوحة بس. مطالبة جديدة ملهاش دفعات من مطالبة قديمة.
+    const activeClaim = state.calc.claimId
+        ? claimsFor(client.id).find((claim) => claim.id === state.calc.claimId) || null
+        : null;
     const group = groupOf(client, state.clients);
     const targets = targetsFor(client, state.clients);
     const othersNet = othersNetFor(client, state.clients, state.claims, state.cycle);

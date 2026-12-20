@@ -1,5 +1,5 @@
 // خدمة العمل دون اتصال + تحديث تلقائي عند أي تغيير.
-const CACHE = 'hc-preview-v13';
+const CACHE = 'hc-preview-v14';
 const ASSETS = [
     './',
     './index.html',
