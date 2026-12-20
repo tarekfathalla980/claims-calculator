@@ -75,7 +75,7 @@ export function methodKeyFrom(text, fallback) {
 const HEADERS = {
     name: ['اسم', 'الاسم', 'اسم العميل', 'اسم الصيدليه', 'العميل', 'الصيدليه', 'name', 'client', 'pharmacy'],
     code: ['كود', 'الكود', 'كود العميل', 'كود الصيدليه', 'code', 'clientcode'],
-    claim: ['اجمالي', 'الاجمالي', 'اجمالي المطالبه', 'اجمالي الفاتوره', 'المطالبه', 'قيمه المطالبه', 'total', 'claim', 'totalamount'],
+    claim: ['اجمالي', 'الاجمالي', 'اجمالي المطالبه', 'اجمالي الفاتوره', 'المطالبه', 'قيمه المطالبه', 'صافي المطالبه', 'صافي', 'net', 'netclaim', 'total', 'claim', 'totalamount'],
     local: ['محلي', 'المحلي', 'محلي الاصناف', 'local', 'localamount'],
     method: ['طريقه السداد', 'طريقة السداد', 'الطريقه', 'طريقه الدفع', 'method', 'paymentmethod', 'payment'],
     amount: ['مبلغ الطريقه', 'مبلغ السداد', 'مبلغ الدفع', 'المبلغ', 'المدفوع', 'methodamount', 'paidamount', 'paymentamount', 'paid', 'amount'],

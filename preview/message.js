@@ -114,9 +114,10 @@ export function detailsLines(data, bold = false) {
     const lines = [];
     const b = (text) => (bold ? `*${text}*` : text);
     const { claim, due } = data;
-    if (claim === null || claim === undefined) return lines;
+    // من غير مبلغ الطريقة مفيش «المطلوب سداده»، فمفيش تفاصيل تتبعت للعميل.
+    if (claim === null || claim === undefined || due === null || due === undefined) return lines;
 
-    lines.push('اجمالى المطالبة');
+    lines.push('صافي المطالبة');
     lines.push(b(fmt(claim)));
     lines.push(dealLine(data, bold));
     if (due !== null && due !== undefined) lines.push(`المطلوب سداده ${b(fmt(due))}`);

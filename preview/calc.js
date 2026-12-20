@@ -70,7 +70,7 @@ export function othersNetFor(client, clients, claims, cycle) {
             if (!list.length) return sum;
             const same = list.filter((claim) => claim.cycle === cycle);
             const pick = same.length ? same[same.length - 1] : list[list.length - 1];
-            const amount = pick ? parseNum(pick.methodAmount) : null;
+            const amount = pick ? parseNum(pick.claim) : null;
             return sum + (amount === null ? 0 : amount);
         }, 0);
 }
@@ -83,7 +83,8 @@ export function compute(input, client, clients) {
 
     const methodAmount = input.methodAmount === null ? 0 : input.methodAmount;
     const otherNet = input.otherNet === null ? 0 : input.otherNet;
-    const netForTier = methodAmount + otherNet;
+    // الشريحة بتتحسب على صافي المطالبة، مش على مبلغ الطريقة.
+    const netForTier = (input.claim === null ? 0 : input.claim) + otherNet;
 
     let rate = null;
     let tierValue = null;
@@ -101,6 +102,8 @@ export function compute(input, client, clients) {
     const due = input.methodAmount === null ? null : methodAmount - deal;
 
     return {
+        claim: input.claim === null || input.claim === undefined ? null : input.claim,
+        local: input.local === null || input.local === undefined ? null : input.local,
         methodAmount,
         netForTier,
         rate,

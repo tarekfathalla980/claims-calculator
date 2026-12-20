@@ -610,8 +610,8 @@ function renderCalc() {
             </div>
             ${field('مبلغ الطريقة المستخدم', 'hc-method-amount', state.calc.methodAmount, { inputmode: 'decimal', ltr: true })}
             <div class="hc-pair">
-                ${field('إجمالي المطالبة', 'hc-claim', state.calc.claim, { inputmode: 'decimal', ltr: true })}
-                ${field('محلي (أساس)', 'hc-local', state.calc.local, { inputmode: 'decimal', ltr: true })}
+                ${field('صافي المطالبة', 'hc-claim', state.calc.claim, { inputmode: 'decimal', ltr: true })}
+                ${field('سعر أساسي (محلي أصناف)', 'hc-local', state.calc.local, { inputmode: 'decimal', ltr: true })}
             </div>
             <div id="hc-merge"></div>
         </section>
@@ -786,13 +786,16 @@ function updateCalc() {
     } else {
         resultHtml += `
             <dl class="hc-result">
-                <div class="hc-row"><dt>مبلغ الطريقة (من الجدول)</dt><dd><bdi>${fmt(result.methodAmount)}</bdi></dd></div>
-                <div class="hc-row"><dt>خصم السداد</dt><dd>${result.settle === null ? 'اكتب إجمالي المطالبة' : `<bdi>${fmt(result.settle)}</bdi>`}</dd></div>
-                <div class="hc-row"><dt>الشريحة المحققة</dt><dd>${result.rate === null ? 'أقل من أول شريحة' : `<bdi>${fmt(result.tierValue)}</bdi> بنسبة <bdi>${pctText(result.rate)}</bdi>`}</dd></div>
-                <div class="hc-row"><dt>الديل على المحلي (${pctText(result.rate)})</dt><dd><bdi>${fmt(result.deal)}</bdi></dd></div>
+                <div class="hc-row"><dt>صافي المطالبة</dt><dd>${result.claim === null || result.claim === undefined ? 'اكتبها' : `<bdi>${fmt(result.claim)}</bdi>`}</dd></div>
+                <div class="hc-row"><dt>الشريحة المحققة (من صافي المطالبة)</dt><dd>${result.rate === null ? 'أقل من أول شريحة' : `<bdi>${fmt(result.tierValue)}</bdi> بنسبة <bdi>${pctText(result.rate)}</bdi>`}</dd></div>
+                <div class="hc-row"><dt>سعر أساسي (محلي أصناف)</dt><dd><bdi>${fmt(result.local)}</bdi></dd></div>
+                <div class="hc-row"><dt>خصم الديل (${pctText(result.rate)} من سعر الأساسي)</dt><dd><bdi>${fmt(result.deal)}</bdi></dd></div>
+                <div class="hc-row"><dt>مبلغ الجدول للطريقة</dt><dd><bdi>${fmt(result.methodAmount)}</bdi></dd></div>
+                <div class="hc-row"><dt>الخصم النقدي (للمعرفة فقط)</dt><dd>${result.settle === null ? '—' : `<bdi>${fmt(result.settle)}</bdi>`}</dd></div>
                 <div class="hc-row hc-row-total"><dt>المطلوب سداده</dt><dd><bdi>${fmt(result.dueRounded === null ? 0 : result.dueRounded)}</bdi></dd></div>
             </dl>
-            <p class="hc-hint">خصم السداد = إجمالي المطالبة − مبلغ الطريقة</p>
+            <p class="hc-hint">صافي المطالبة هو اللي بيحدد الشريحة · خصم الديل = نسبة الشريحة × سعر الأساسي · المطلوب سداده = مبلغ الجدول − خصم الديل</p>
+            <p class="hc-hint">الخصم النقدي = صافي المطالبة − مبلغ الجدول، وللمعرفة بس — مش بيتخصم تاني لأنه أصلاً داخل مبلغ الجدول.</p>
             ${result.due !== null && result.dueRounded !== null && Math.abs(result.due - result.dueRounded) > 0.0001 ? `<p class="hc-hint">المحسوب قبل التقريب لأقرب 5: <bdi>${fmt(result.due)}</bdi></p>` : ''}
             ${result.nextValue !== null ? `<p class="hc-hint">باقي <bdi>${fmt(result.remaining)}</bdi> للشريحة الجاية (<bdi>${pctText(result.nextPct)}</bdi> عند <bdi>${fmt(result.nextValue)}</bdi>)</p>` : ''}`;
     }
@@ -2153,7 +2156,7 @@ function pdfCardHtml(item, index) {
         </label>
         <div class="hc-pdf-grid">
             <label class="hc-field" for="pdf-claim-${index}">
-                <span class="hc-label">إجمالي المطالبة</span>
+                <span class="hc-label">صافي المطالبة</span>
                 <input id="pdf-claim-${index}" class="hc-input hc-ltr" dir="ltr" inputmode="decimal" value="${esc(claimValue)}" data-pdf-field="claim" data-pdf-index="${index}" />
                 <span class="hc-pdf-src${item.claim && item.claim.value ? '' : ' hc-pdf-src-warn'}">${esc(pdfFieldSource(item.claim, item.unit))}</span>
                 ${candidates(item.claim)}
@@ -2165,7 +2168,7 @@ function pdfCardHtml(item, index) {
                 ${candidates(item.methodAmount)}
             </label>
             <label class="hc-field" for="pdf-local-${index}">
-                <span class="hc-label">محلي (أساس)</span>
+                <span class="hc-label">سعر أساسي (محلي أصناف)</span>
                 <input id="pdf-local-${index}" class="hc-input hc-ltr" dir="ltr" inputmode="decimal" value="${esc(localValue)}" data-pdf-field="local" data-pdf-index="${index}" />
                 <span class="hc-pdf-src${item.local && item.local.value ? '' : ' hc-pdf-src-warn'}">${esc(pdfFieldSource(item.local, item.unit))}</span>
                 ${candidates(item.local)}
@@ -2436,7 +2439,7 @@ function renderPdf() {
                 استيراد مطالبات من ملف
                 <input type="file" id="hc-claims-input" accept=".json,.csv,.txt,application/json,text/csv" />
             </label>
-            <p class="hc-hint">ملف الاستيراد: JSON أو CSV، صف لكل مطالبة — كود العميل أو اسمه، إجمالي المطالبة، المحلي، طريقة السداد، مبلغ الطريقة، والتاريخ. الملف ده للصفحات اللي مش بتتقرأ كنص (سكانر مثلاً).</p>
+            <p class="hc-hint">ملف الاستيراد: JSON أو CSV، صف لكل مطالبة — كود العميل أو اسمه، صافي المطالبة، سعر الأساسي (المحلي)، طريقة السداد، مبلغ الطريقة، والتاريخ. الملف ده للصفحات اللي مش بتتقرأ كنص (سكانر مثلاً).</p>
             <button type="button" class="hc-link" id="hc-claims-sample">نزّل نموذج للملف</button>
             <div id="hc-pdf-status">
                 ${(state.pdf.notes || []).map((note) => `<p class="hc-pdf-note ${note.kind === 'ok' ? 'hc-pdf-note-ok' : 'hc-pdf-note-err'}">${note.text}</p>`).join('')}
