@@ -3,6 +3,7 @@ import { parseNum, fmt, pctText, formatDate, cutoffDate, whenFor, groupOf, targe
 import { readGate, setCode, checkCode, clearGate } from './gate.js';
 import { entriesFor, totalFor, lastDateFor, dealFor } from './withdrawals.js';
 import { DEFAULT_TEMPLATE, PLACEHOLDERS, buildMessage, cardLines, findPhone, normPhone, normName, clientKey, waLink } from './message.js';
+import { readPdf, analyze } from './claims-pdf.js';
 
 const KEYS = {
     clients: 'hc.clients.v1',
@@ -72,6 +73,7 @@ const state = {
     phones: {},
     contacts: [],
     msg: { edited: false, phone: '', generated: '', from: 'none', note: '' },
+    pdf: { items: [], notes: [] },
 };
 
 const app = document.getElementById('app');
@@ -240,6 +242,7 @@ function renderShell() {
             <nav class="hc-nav">
                 <button type="button" data-tab="calc" class="hc-nav-btn">الحساب</button>
                 <button type="button" data-tab="wd" class="hc-nav-btn">مسحوبات</button>
+                <button type="button" data-tab="pdf" class="hc-nav-btn">رفع المطالبات</button>
                 <button type="button" data-tab="clients" class="hc-nav-btn">العملاء</button>
                 <button type="button" data-tab="settings" class="hc-nav-btn">الإعدادات</button>
             </nav>
@@ -290,6 +293,7 @@ function renderTab() {
     });
     if (state.tab === 'calc') renderCalc();
     else if (state.tab === 'wd') renderWithdrawals();
+    else if (state.tab === 'pdf') renderPdf();
     else if (state.tab === 'clients') {
         if (state.editing) renderClientForm();
         else renderClients();
@@ -1975,6 +1979,278 @@ async function importPhonesFile(file) {
     state.contacts = next;
     save(KEYS.msgContacts, state.contacts);
     return { total: added + updated, added, updated };
+}
+
+/* ---------- رفع المطالبات (PDF) ---------- */
+
+function pdfFieldValue(field) {
+    if (!field) return '';
+    if (field.value === null || field.value === undefined) return '';
+    return String(field.value);
+}
+
+function pdfFieldSource(field) {
+    if (!field) return 'مش موجود في الملف';
+    if (field.value !== null && field.value !== undefined) return `من صفحة ${field.page}`;
+    if (field.ambiguous) return 'مش مقروء — راجعه';
+    return 'مش موجود في الملف';
+}
+
+function pdfClientBadge(item) {
+    if (!item.clientId) return { text: 'مش عارف أطابقه — اختار العميل', cls: 'hc-pdf-badge hc-pdf-badge-warn' };
+    if (item.clientHow === 'code') return { text: 'متطابق بالكود', cls: 'hc-pdf-badge hc-pdf-badge-ok' };
+    if (item.clientHow === 'name') return { text: 'متطابق بالاسم', cls: 'hc-pdf-badge hc-pdf-badge-ok' };
+    return { text: 'غالبًا بالكود — راجعه', cls: 'hc-pdf-badge hc-pdf-badge-warn' };
+}
+
+function pdfCardHtml(item, index) {
+    const client = state.clients.find((c) => c.id === item.clientId) || null;
+    const badge = pdfClientBadge(item);
+    const claimValue = pdfFieldValue(item.claim);
+    const methodValue = pdfFieldValue(item.methodAmount);
+    const localValue = pdfFieldValue(item.local);
+    const dateValue = item.date && item.date.value ? item.date.value : '';
+    const candidates = (field) => (field && field.ambiguous && field.candidates && field.candidates.length
+        ? `<p class="hc-pdf-cand">الملف فيه أكتر من رقم (${field.candidates.map((value) => fmt(value)).join(' · ')}) — اكتب الصح</p>`
+        : '');
+    const others = item.otherMethods && item.otherMethods.length
+        ? `<p class="hc-pdf-cand">لقيت كمان في نفس الصفحة: ${item.otherMethods.map((row) => `${row.key === 'cash' ? 'نقدي' : row.key === 'cheque' ? 'شيك' : 'أونلاين'} ${row.candidates && row.candidates.length ? row.candidates.map((value) => fmt(value)).join(' / ') : fmt(row.value)}`).join(' · ')}</p>`
+        : '';
+
+    return `<div class="hc-pdf-card" data-card="${index}">
+        <div class="hc-pdf-head">
+            <div>
+                <p class="hc-pdf-file">${esc(item.fileName)} — صفحة ${fmt(item.page)}</p>
+                <p class="${badge.cls}">${esc(badge.text)}</p>
+            </div>
+            ${item.saved ? '<span class="hc-pdf-saved">اتحفظت</span>' : ''}
+        </div>
+        <label class="hc-field" for="pdf-client-${index}">
+            <span class="hc-label">العميل</span>
+            <select id="pdf-client-${index}" class="hc-input hc-select" data-pdf-client="${index}">
+                <option value=""${client ? '' : ' selected'}>اختار العميل</option>
+                ${state.clients.map((c) => `<option value="${esc(c.id)}"${client && c.id === client.id ? ' selected' : ''}>${esc(c.name)}${c.code ? ` (${esc(c.code)})` : ''}</option>`).join('')}
+            </select>
+        </label>
+        <div class="hc-pdf-grid">
+            <label class="hc-field" for="pdf-claim-${index}">
+                <span class="hc-label">إجمالي المطالبة</span>
+                <input id="pdf-claim-${index}" class="hc-input hc-ltr" dir="ltr" inputmode="decimal" value="${esc(claimValue)}" data-pdf-field="claim" data-pdf-index="${index}" />
+                <span class="hc-pdf-src${item.claim && item.claim.value ? '' : ' hc-pdf-src-warn'}">${esc(pdfFieldSource(item.claim))}</span>
+                ${candidates(item.claim)}
+            </label>
+            <label class="hc-field" for="pdf-method-${index}">
+                <span class="hc-label">مبلغ الطريقة (من الجدول)</span>
+                <input id="pdf-method-${index}" class="hc-input hc-ltr" dir="ltr" inputmode="decimal" value="${esc(methodValue)}" data-pdf-field="methodAmount" data-pdf-index="${index}" />
+                <span class="hc-pdf-src${item.methodAmount && item.methodAmount.value ? '' : ' hc-pdf-src-warn'}">${esc(pdfFieldSource(item.methodAmount))}</span>
+                ${candidates(item.methodAmount)}
+            </label>
+            <label class="hc-field" for="pdf-local-${index}">
+                <span class="hc-label">محلي (أساس)</span>
+                <input id="pdf-local-${index}" class="hc-input hc-ltr" dir="ltr" inputmode="decimal" value="${esc(localValue)}" data-pdf-field="local" data-pdf-index="${index}" />
+                <span class="hc-pdf-src${item.local && item.local.value ? '' : ' hc-pdf-src-warn'}">${esc(pdfFieldSource(item.local))}</span>
+                ${candidates(item.local)}
+            </label>
+            <label class="hc-field" for="pdf-date-${index}">
+                <span class="hc-label">تاريخ السداد</span>
+                <input id="pdf-date-${index}" type="date" class="hc-input hc-ltr" value="${esc(dateValue)}" data-pdf-field="date" data-pdf-index="${index}" />
+                <span class="hc-pdf-src${dateValue ? '' : ' hc-pdf-src-warn'}">${dateValue ? `من صفحة ${item.date.page}` : 'مش موجود — هنستخدم تاريخ النهارده'}</span>
+            </label>
+        </div>
+        <label class="hc-field" for="pdf-methodkey-${index}">
+            <span class="hc-label">طريقة السداد</span>
+            <select id="pdf-methodkey-${index}" class="hc-input hc-select" data-pdf-method="${index}">
+                ${METHODS.map((m) => `<option value="${m.key}"${(item.methodKey || (client && client.methodKey) || 'cash-before') === m.key ? ' selected' : ''}>${m.label}</option>`).join('')}
+            </select>
+        </label>
+        ${others}
+        <div class="hc-pdf-result" id="pdf-result-${index}"></div>
+        ${item.duplicate ? '<p class="hc-note hc-note-warn">العميل ده عنده مطالبة مسجلة في نفس الشهر بنفس الإجمالي. لو متأكد إنها مطالبة تانية، دوس «احفظ برضه».</p>' : ''}
+        <button type="button" class="hc-btn ${item.duplicate ? 'hc-btn-ghost' : 'hc-btn-primary'}" data-pdf-save="${index}"${item.saved ? ' disabled' : ''}>${item.duplicate ? 'احفظ برضه' : 'احفظ المطالبة'}</button>
+    </div>`;
+}
+
+function pdfPreview(index) {
+    const item = state.pdf.items[index];
+    if (!item) return;
+    const client = state.clients.find((c) => c.id === item.clientId);
+    const box = document.getElementById(`pdf-result-${index}`);
+    if (!box) return;
+    if (!client) {
+        box.innerHTML = '';
+        return;
+    }
+    const claim = parseNum(item.claimInput);
+    const methodAmount = parseNum(item.methodAmountInput);
+    const local = parseNum(item.localInput);
+    if (claim === null || methodAmount === null) {
+        box.innerHTML = '<p class="hc-hint">اكتب الإجمالي ومبلغ الطريقة عشان الحساب يظهر.</p>';
+        return;
+    }
+    const result = compute({ methodAmount, local, claim, otherNet: othersNetFor(client, state.clients, state.claims, state.cycle) }, client, state.clients);
+    box.innerHTML = `<dl class="hc-result">
+        <div class="hc-row"><dt>خصم السداد</dt><dd><bdi>${fmt(result.settle === null ? 0 : result.settle)}</bdi></dd></div>
+        <div class="hc-row"><dt>الشريحة المحققة</dt><dd>${result.rate === null ? 'أقل من أول شريحة' : `<bdi>${fmt(result.tierValue)}</bdi> بنسبة <bdi>${pctText(result.rate)}</bdi>`}</dd></div>
+        <div class="hc-row"><dt>الديل على المحلي</dt><dd><bdi>${fmt(result.deal)}</bdi></dd></div>
+        <div class="hc-row hc-row-total"><dt>المطلوب سداده</dt><dd><bdi>${fmt(result.dueRounded === null ? 0 : result.dueRounded)}</bdi></dd></div>
+    </dl>`;
+}
+
+function bindPdfCards() {
+    const box = document.getElementById('hc-pdf-cards');
+    if (!box) return;
+    box.querySelectorAll('[data-pdf-field]').forEach((input) => {
+        input.addEventListener('input', () => {
+            const index = Number(input.dataset.pdfIndex);
+            const item = state.pdf.items[index];
+            if (!item) return;
+            if (input.dataset.pdfField === 'claim') item.claimInput = input.value;
+            if (input.dataset.pdfField === 'methodAmount') item.methodAmountInput = input.value;
+            if (input.dataset.pdfField === 'local') item.localInput = input.value;
+            if (input.dataset.pdfField === 'date') item.dateInput = input.value;
+            pdfPreview(index);
+        });
+        pdfPreview(Number(input.dataset.pdfIndex));
+    });
+    box.querySelectorAll('[data-pdf-client]').forEach((select) => {
+        select.addEventListener('change', () => {
+            const index = Number(select.dataset.pdfClient);
+            const item = state.pdf.items[index];
+            if (!item) return;
+            item.clientId = select.value || null;
+            const client = state.clients.find((c) => c.id === item.clientId);
+            if (client && client.methodKey) item.methodKey = client.methodKey;
+            item.duplicate = false;
+            renderPdfCards();
+        });
+    });
+    box.querySelectorAll('[data-pdf-method]').forEach((select) => {
+        select.addEventListener('change', () => {
+            const item = state.pdf.items[Number(select.dataset.pdfMethod)];
+            if (item) item.methodKey = select.value;
+        });
+    });
+    box.querySelectorAll('[data-pdf-save]').forEach((button) => {
+        button.addEventListener('click', () => savePdfCard(Number(button.dataset.pdfSave)));
+    });
+}
+
+function renderPdfCards() {
+    const box = document.getElementById('hc-pdf-cards');
+    if (!box) return;
+    box.innerHTML = state.pdf.items.map((item, index) => pdfCardHtml(item, index)).join('');
+    bindPdfCards();
+}
+
+function savePdfCard(index) {
+    const item = state.pdf.items[index];
+    if (!item) return;
+    const client = state.clients.find((c) => c.id === item.clientId);
+    if (!client) {
+        flash('err', '<div>اختار العميل الأول</div><div class="hc-banner-sub">من غير عميل مش هعرف أحفظ المطالبة.</div>');
+        return;
+    }
+    const claim = parseNum(item.claimInput);
+    const methodAmount = parseNum(item.methodAmountInput);
+    const local = parseNum(item.localInput);
+    if (claim === null || claim <= 0 || methodAmount === null || methodAmount <= 0) {
+        flash('err', '<div>الإجمالي ومبلغ الطريقة مطلوبين</div><div class="hc-banner-sub">اكتب الرقمين اللي في المطالبة قبل الحفظ.</div>');
+        return;
+    }
+    const list = claimsFor(client.id).slice();
+    const sameTotal = list.some((claimRow) => claimRow.cycle === state.cycle && parseNum(claimRow.claim) === claim);
+    if (sameTotal && !item.duplicate) {
+        item.duplicate = true;
+        renderPdfCards();
+        return;
+    }
+    const result = compute({ methodAmount, local, claim, otherNet: othersNetFor(client, state.clients, state.claims, state.cycle) }, client, state.clients);
+    const date = item.dateInput || (item.date && item.date.value) || todayISO();
+    list.push({
+        id: `claim-${Date.now()}`,
+        cycle: state.cycle,
+        date,
+        methodAmount: String(methodAmount),
+        local: local === null ? '' : String(local),
+        claim: String(claim),
+        method: item.methodKey || client.methodKey || 'cash-before',
+        due: result.dueRounded,
+        payments: [],
+        source: { file: item.fileName, page: item.page },
+    });
+    setClaims(client.id, list);
+    item.saved = true;
+    item.duplicate = false;
+    renderPdfCards();
+    flash('ok', `<div>اتحفظت مطالبة ${esc(client.name)}</div><div class="hc-banner-sub">المطلوب سداده <bdi>${fmt(result.dueRounded === null ? 0 : result.dueRounded)}</bdi> · من ${esc(item.fileName)} صفحة ${fmt(item.page)}</div>`);
+}
+
+async function handlePdfFiles(event) {
+    const input = event.target;
+    const files = Array.from(input.files || []);
+    if (!files.length) return;
+    const status = document.getElementById('hc-pdf-status');
+    if (status) status.innerHTML = '<p class="hc-hint">بقرا الملفات…</p>';
+    const notes = [];
+    for (const file of files) {
+        try {
+            const read = await readPdf(file);
+            const analysis = analyze(file.name, read.pages, state.clients);
+            if (analysis.scanned) {
+                notes.push({ kind: 'err', text: `${file.name} — الملف ده صور مش نص، فمفيش بيانات أقراها. صوّر المطالبة PDF فيه نص أو سجّلها بإيدك من الحاسبة.` });
+                continue;
+            }
+            if (!analysis.cards.length) {
+                notes.push({ kind: 'err', text: `${file.name} — اتقرأ ${read.numPages} صفحة، بس مفيش فيها أرقام مطالبة واضحة.` });
+                continue;
+            }
+            analysis.cards.forEach((card) => {
+                state.pdf.items.push(Object.assign({}, card, {
+                    claimInput: pdfFieldValue(card.claim),
+                    methodAmountInput: pdfFieldValue(card.methodAmount),
+                    localInput: pdfFieldValue(card.local),
+                    dateInput: card.date && card.date.value ? card.date.value : '',
+                    saved: false,
+                    duplicate: false,
+                }));
+            });
+            notes.push({ kind: 'ok', text: `${file.name} — ${read.numPages} صفحة، ${claimsLabel(analysis.cards.length)}.` });
+        } catch (error) {
+            notes.push({ kind: 'err', text: `${file.name} — مش قادر أفتح الملف (${error && error.message ? error.message : 'خطأ'}).` });
+        }
+    }
+    input.value = '';
+    state.pdf.notes = notes;
+    renderPdf();
+}
+
+function renderPdf() {
+    const main = document.getElementById('hc-main');
+    main.innerHTML = `
+        <section class="hc-group">
+            <h2 class="hc-group-title">رفع المطالبات</h2>
+            <p class="hc-hint">ارفع ملفات المطالبات (PDF). التطبيق بيقرا نص الملف، ويطابق العميل بكوده أو باسمه، ويعرض الأرقام اللي لقاها قبل الحفظ. أي رقم مش واضح بيفضل فاضي ومكتوب «مش مقروء — راجعه».</p>
+            <p class="hc-notice hc-notice-compact">القراءة بتحصل على الجهاز ده. الملف مش بيتبعت لأي مكان.</p>
+            <label class="hc-btn hc-btn-primary hc-file">
+                اختار ملفات PDF
+                <input type="file" id="hc-pdf-input" accept="application/pdf,.pdf" multiple />
+            </label>
+            <div id="hc-pdf-status">
+                ${(state.pdf.notes || []).map((note) => `<p class="hc-pdf-note ${note.kind === 'ok' ? 'hc-pdf-note-ok' : 'hc-pdf-note-err'}">${esc(note.text)}</p>`).join('')}
+            </div>
+            ${state.pdf.items.length ? `<button type="button" class="hc-btn hc-btn-ghost" id="hc-pdf-clear">امسح القايمة</button>` : ''}
+        </section>
+        <div id="hc-pdf-cards"></div>`;
+
+    document.getElementById('hc-pdf-input').addEventListener('change', handlePdfFiles);
+    const clear = document.getElementById('hc-pdf-clear');
+    if (clear) {
+        clear.addEventListener('click', () => {
+            state.pdf = { items: [], notes: [] };
+            renderPdf();
+        });
+    }
+    renderPdfCards();
 }
 
 /* ---------- الإعدادات ---------- */
