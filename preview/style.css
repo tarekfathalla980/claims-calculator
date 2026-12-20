@@ -593,3 +593,6 @@ bdi { unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
 .hc-amount-field .hc-label { font-size: 12px; }
 .hc-amount-active .hc-label { color: var(--accent-cta); font-weight: 700; }
 .hc-amount-active .hc-input { border-color: var(--accent-cta); box-shadow: 0 0 0 2px var(--accent-soft); }
+
+/* خانة مقفولة بقيمة مخزنة من المطالبة */
+.hc-input-locked { background: var(--chip); color: var(--ink); font-weight: 700; }

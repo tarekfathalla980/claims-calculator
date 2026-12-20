@@ -469,7 +469,7 @@ function refreshClaimPicker(client) {
     select.innerHTML =
         `<option value="__new__"${active ? '' : ' selected'}>مطالبة جديدة${state.cycle ? ` (${esc(cycleLabel(state.cycle))})` : ''}</option>` +
         list
-            .map((claim) => `<option value="${esc(claim.id)}"${active && active.id === claim.id ? ' selected' : ''}>${esc(cycleLabel(claim.cycle))} — ${esc(formatDate(claim.date))} — المطلوب ${claim.due === null || claim.due === undefined ? '—' : fmt(claim.due)}</option>`)
+            .map((claim) => `<option value="${esc(claim.id)}"${active && active.id === claim.id ? ' selected' : ''}>${esc(cycleLabel(claim.cycle))} — ${esc(formatDate(claim.date))} — ${claim.due === null || claim.due === undefined ? '—' : fmt(claim.due)}</option>`)
             .join('');
 }
 
@@ -517,6 +517,7 @@ function migrateClaims() {
 function renderCalc() {
     const client = currentClient();
     const main = document.getElementById('hc-main');
+    const storedMethodAmount = String(((state.calc.amounts || {})[state.calc.method]) || '').trim();
     if (!client) {
         main.innerHTML = `
             <section class="hc-group">
@@ -578,7 +579,7 @@ function renderCalc() {
                 <span class="hc-label">المطالبة</span>
                 <select id="hc-claim-pick" class="hc-input hc-select">
                     <option value="__new__"${activeClaim ? '' : ' selected'}>مطالبة جديدة${state.cycle ? ` (${esc(cycleLabel(state.cycle))})` : ''}</option>
-                    ${claimsFor(client.id).map((claim) => `<option value="${esc(claim.id)}"${activeClaim && activeClaim.id === claim.id ? ' selected' : ''}>${esc(cycleLabel(claim.cycle))} — ${esc(formatDate(claim.date))} — المطلوب ${claim.due === null || claim.due === undefined ? '—' : fmt(claim.due)}</option>`).join('')}
+                    ${claimsFor(client.id).map((claim) => `<option value="${esc(claim.id)}"${activeClaim && activeClaim.id === claim.id ? ' selected' : ''}>${esc(cycleLabel(claim.cycle))} — ${esc(formatDate(claim.date))} — ${claim.due === null || claim.due === undefined ? '—' : fmt(claim.due)}</option>`).join('')}
                 </select>
             </label>
             <ul class="hc-targets">
@@ -600,8 +601,13 @@ function renderCalc() {
             </label>
             <p class="hc-hint">السداد ${when === 'before' ? 'قبل 25' : 'بعد 25'} · آخر يوم لقبل 25 <bdi>${formatDate(cutoffDate(state.cycle))}</bdi></p>
 
-            ${field('مبلغ الطريقة المستخدم (من جدول المطالبة)', 'hc-method-amount', state.calc.methodAmount, { inputmode: 'decimal', ltr: true })}
-            <p class="hc-hint">المبالغ الست بتيجي من ملف المطالبة. لو المطالبة مش مستوردة أو الطريقة دي ملهاش مبلغ في الجدول، اكتب المبلغ هنا بإيدك.</p>
+            <label class="hc-field" for="hc-method-amount">
+                <span class="hc-label">مبلغ الطريقة المستخدم (من جدول المطالبة)</span>
+                <input id="hc-method-amount" class="hc-input hc-ltr${storedMethodAmount ? ' hc-input-locked' : ''}" dir="ltr" inputmode="decimal" value="${esc(state.calc.methodAmount)}" autocomplete="off"${storedMethodAmount ? ' readonly' : ''} />
+            </label>
+            <p class="hc-hint" id="hc-method-amount-hint">${storedMethodAmount
+                ? 'القيمة دي مخزنة مع المطالبة من جدول الشيت — بتتغير لوحدها لما تغيّر طريقة السداد، مش بتتكتب بإيدك.'
+                : 'الطريقة دي ملهاش مبلغ مخزّن في المطالبة، فاكتب مبلغها هنا بإيدك.'}</p>
             <div class="hc-pair">
                 ${field('صافي المطالبة', 'hc-claim', state.calc.claim, { inputmode: 'decimal', ltr: true })}
                 ${field('سعر أساسي (محلي أصناف)', 'hc-local', state.calc.local, { inputmode: 'decimal', ltr: true })}
@@ -693,10 +699,20 @@ function renderCalc() {
             main.querySelectorAll('[data-method]').forEach((other) => {
                 other.setAttribute('aria-pressed', other.dataset.method === state.calc.method ? 'true' : 'false');
             });
-            const saved = (state.calc.amounts && state.calc.amounts[state.calc.method]) || '';
-            state.calc.methodAmount = String(saved).trim();
+            const saved = String((state.calc.amounts && state.calc.amounts[state.calc.method]) || '').trim();
+            state.calc.methodAmount = saved;
             const used = document.getElementById('hc-method-amount');
-            if (used) used.value = state.calc.methodAmount;
+            if (used) {
+                used.value = saved;
+                used.readOnly = !!saved;
+                used.classList.toggle('hc-input-locked', !!saved);
+            }
+            const hint = document.getElementById('hc-method-amount-hint');
+            if (hint) {
+                hint.textContent = saved
+                    ? 'القيمة دي مخزنة مع المطالبة من جدول الشيت — بتتغير لوحدها لما تغيّر طريقة السداد، مش بتتكتب بإيدك.'
+                    : 'الطريقة دي ملهاش مبلغ مخزّن في المطالبة، فاكتب مبلغها هنا بإيدك.';
+            }
             updateCalc();
             scheduleSave();
         });
