@@ -19,6 +19,7 @@ const KEYS = {
     msgPhones: 'hc.msg.phones.v1',
     msgContacts: 'hc.msg.contacts.v1',
 };
+const BUILD = 'preview-v19 · 2026-12-20';
 const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
 
 function load(key, fallback) {
@@ -439,6 +440,7 @@ function claimForCycle(clientId, cycle) {
 
 function pickClaim(client) {
     const list = claimsFor(client.id);
+    if (state.calc.newClaim) return null;
     if (state.calc.claimId) {
         const found = list.find((claim) => claim.id === state.calc.claimId);
         if (found) return found;
@@ -518,6 +520,7 @@ function renderCalc() {
     const client = currentClient();
     const main = document.getElementById('hc-main');
     const storedMethodAmount = String(((state.calc.amounts || {})[state.calc.method]) || '').trim();
+    state.calc.methodAmount = storedMethodAmount;
     if (!client) {
         main.innerHTML = `
             <section class="hc-group">
@@ -601,13 +604,7 @@ function renderCalc() {
             </label>
             <p class="hc-hint">السداد ${when === 'before' ? 'قبل 25' : 'بعد 25'} · آخر يوم لقبل 25 <bdi>${formatDate(cutoffDate(state.cycle))}</bdi></p>
 
-            <label class="hc-field" for="hc-method-amount">
-                <span class="hc-label">مبلغ الطريقة المستخدم (من جدول المطالبة)</span>
-                <input id="hc-method-amount" class="hc-input hc-ltr${storedMethodAmount ? ' hc-input-locked' : ''}" dir="ltr" inputmode="decimal" value="${esc(state.calc.methodAmount)}" autocomplete="off"${storedMethodAmount ? ' readonly' : ''} />
-            </label>
-            <p class="hc-hint" id="hc-method-amount-hint">${storedMethodAmount
-                ? 'القيمة دي مخزنة مع المطالبة من جدول الشيت — بتتغير لوحدها لما تغيّر طريقة السداد، مش بتتكتب بإيدك.'
-                : 'الطريقة دي ملهاش مبلغ مخزّن في المطالبة، فاكتب مبلغها هنا بإيدك.'}</p>
+            <div id="hc-method-amount-slot"></div>
             <div class="hc-pair">
                 ${field('صافي المطالبة', 'hc-claim', state.calc.claim, { inputmode: 'decimal', ltr: true })}
                 ${field('سعر أساسي (محلي أصناف)', 'hc-local', state.calc.local, { inputmode: 'decimal', ltr: true })}
@@ -647,21 +644,28 @@ function renderCalc() {
             </div>
         </section>`;
 
+    renderMethodAmountSlot();
+
     document.getElementById('hc-client').addEventListener('change', (event) => {
         flushEntry();
+        cancelSave();
         const next = state.clients.find((c) => c.id === event.target.value);
         if (!next) return;
         state.calc = Object.assign(
-            { clientId: next.id, claimId: null, method: next.methodKey || 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '', amounts: {}, freshNew: false },
+            { clientId: next.id, claimId: null, newClaim: false, method: next.methodKey || 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '', amounts: {}, freshNew: false },
             entryFor(next)
         );
         renderCalc();
     });
 
-    document.getElementById('hc-claim-pick').addEventListener('change', (event) => {
-        flushEntry();
+    // مربوط على الحاوية نفسها، فمش بيتأثر لو الخانة اتعملها render تاني
+    main.onchange = (event) => {
+        if (!event.target || event.target.id !== 'hc-claim-pick') return;
         const value = event.target.value;
+        flushEntry();
         if (value === '__new__') {
+            cancelSave();
+            state.calc.newClaim = true;
             state.calc.claimId = null;
             state.calc.method = client.methodKey || 'cash-before';
             state.calc.date = todayISO();
@@ -677,6 +681,7 @@ function renderCalc() {
         const claim = claimById(client.id, value);
         if (!claim) return;
         state.calc.freshNew = false;
+        state.calc.newClaim = false;
         const savedAmounts = claim.amounts && typeof claim.amounts === 'object' ? claim.amounts : {};
         const pickedMethod = claim.method || client.methodKey || 'cash-before';
         state.calc = Object.assign(
@@ -691,7 +696,7 @@ function renderCalc() {
             }
         );
         renderCalc();
-    });
+    };
 
     main.querySelectorAll('[data-method]').forEach((button) => {
         button.addEventListener('click', () => {
@@ -701,18 +706,7 @@ function renderCalc() {
             });
             const saved = String((state.calc.amounts && state.calc.amounts[state.calc.method]) || '').trim();
             state.calc.methodAmount = saved;
-            const used = document.getElementById('hc-method-amount');
-            if (used) {
-                used.value = saved;
-                used.readOnly = !!saved;
-                used.classList.toggle('hc-input-locked', !!saved);
-            }
-            const hint = document.getElementById('hc-method-amount-hint');
-            if (hint) {
-                hint.textContent = saved
-                    ? 'القيمة دي مخزنة مع المطالبة من جدول الشيت — بتتغير لوحدها لما تغيّر طريقة السداد، مش بتتكتب بإيدك.'
-                    : 'الطريقة دي ملهاش مبلغ مخزّن في المطالبة، فاكتب مبلغها هنا بإيدك.';
-            }
+            renderMethodAmountSlot();
             updateCalc();
             scheduleSave();
         });
@@ -727,9 +721,8 @@ function renderCalc() {
         updateCalc();
     });
 
-    ['hc-method-amount', 'hc-claim', 'hc-local'].forEach((id) => {
+    ['hc-claim', 'hc-local'].forEach((id) => {
         document.getElementById(id).addEventListener('input', (event) => {
-            if (id === 'hc-method-amount') state.calc.methodAmount = event.target.value;
             if (id === 'hc-claim') state.calc.claim = event.target.value;
             if (id === 'hc-local') state.calc.local = event.target.value;
             updateCalc();
@@ -775,7 +768,7 @@ function updateCalc() {
     }
 
     if (!started) {
-        resultHtml += '<p class="hc-note">اكتب مبلغ الطريقة من الجدول عشان الحساب يبدأ.</p>';
+        resultHtml += '<p class="hc-note">مفيش مبلغ مخزّن للطريقة دي في المطالبة، فمفيش حساب. استورد ملف المطالبات اللي فيه مبالغ الطرق الست.</p>';
     } else {
         resultHtml += `
             <dl class="hc-result">
@@ -1185,6 +1178,26 @@ async function sendMessageImage(client, text) {
     }
 }
 
+function methodAmountHtml() {
+    const stored = String(((state.calc.amounts || {})[state.calc.method]) || '').trim();
+    if (stored) {
+        return `<label class="hc-field" for="hc-method-amount">
+                <span class="hc-label">مبلغ الطريقة المستخدم (من جدول المطالبة)</span>
+                <input id="hc-method-amount" class="hc-input hc-ltr hc-input-locked" dir="ltr" value="${esc(stored)}" readonly />
+            </label>
+            <p class="hc-hint">مخزنة مع المطالبة من جدول الشيت — بتتغير لوحدها لما تغيّر طريقة السداد.</p>`;
+    }
+    return `<div class="hc-notice hc-notice-danger">
+            <p class="hc-notice-title">مفيش مبلغ للطريقة دي</p>
+            <p class="hc-notice-text">المطالبة دي مش مستوردة أو مالهاش مبلغ مخزّن لـ ${esc(methodLabel(state.calc.method) || 'الطريقة دي')}. استورد ملف المطالبات اللي فيه مبالغ الطرق الست، وبعدها المبلغ بيظهر لوحده مع كل طريقة.</p>
+        </div>`;
+}
+
+function renderMethodAmountSlot() {
+    const slot = document.getElementById('hc-method-amount-slot');
+    if (slot) slot.innerHTML = methodAmountHtml();
+}
+
 function currentEntry(result) {
     return {
         amounts: state.calc.amounts || {},
@@ -1198,6 +1211,13 @@ function currentEntry(result) {
 }
 
 
+
+function cancelSave() {
+    if (state.saveTimer) {
+        clearTimeout(state.saveTimer);
+        state.saveTimer = null;
+    }
+}
 
 function scheduleSave() {
     if (state.saveTimer) clearTimeout(state.saveTimer);
@@ -1230,6 +1250,7 @@ function flushEntry() {
         const created = Object.assign({ id: `claim-${Date.now()}`, cycle: state.cycle, payments: [] }, values);
         list.push(created);
         state.calc.claimId = created.id;
+        state.calc.newClaim = false;
         setClaims(client.id, list);
         refreshClaimPicker(client);
         return;
@@ -2586,6 +2607,7 @@ function renderSettings() {
                 <p class="hc-notice-title">بياناتك محفوظة على الجهاز ده بس</p>
                 <p class="hc-notice-text">كل العملاء والمطالبات اللي بتكتبها بتتخزن على الموبايل ده، ومحدش تاني بيشوفها، ومفيش حاجة بتتبعت لأي مكان. لو مسحت بيانات المتصفح أو شلت التطبيق، البيانات دي بتتمسح معاهم.</p>
             </div>
+            <p class="hc-hint">نسخة التطبيق: <bdi>${esc(BUILD)}</bdi></p>
             <p class="hc-hint">التطبيق مقفول بكود انت اللي عملته${gate && gate.at ? ` في ${formatDate(new Date(gate.at).toISOString().slice(0, 10))}` : ''}.</p>
             <button type="button" class="hc-btn hc-btn-primary" id="hc-lock">اقفل التطبيق</button>
             <p class="hc-hint">لو نسيت الكود، امسحه من شاشة القفل واعمل كود جديد. المسح بيمسح المطالبات المسجلة على الجهاز.</p>
