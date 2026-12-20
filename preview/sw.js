@@ -1,5 +1,5 @@
 // خدمة العمل دون اتصال + تحديث تلقائي عند أي تغيير.
-const CACHE = 'hc-preview-v2';
+const CACHE = 'hc-preview-v3';
 const ASSETS = [
     './',
     './index.html',
@@ -9,6 +9,7 @@ const ASSETS = [
     './clients.js',
     './withdrawals.js',
     './claims-pdf.js',
+    './claims-import.js',
     './message.js',
     './vendor/pdf.min.mjs',
     './vendor/pdf.worker.min.mjs',

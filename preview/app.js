@@ -4,6 +4,7 @@ import { readGate, setCode, checkCode, clearGate } from './gate.js';
 import { entriesFor, totalFor, lastDateFor, dealFor } from './withdrawals.js';
 import { DEFAULT_TEMPLATE, PLACEHOLDERS, buildMessage, cardLines, findPhone, normPhone, normName, clientKey, waLink } from './message.js';
 import { readPdf, analyze } from './claims-pdf.js';
+import { parseClaimsFile, rowToCard, methodKeyFrom } from './claims-import.js';
 
 const KEYS = {
     clients: 'hc.clients.v1',
@@ -1996,9 +1997,10 @@ function pdfFieldValue(field) {
     return String(field.value);
 }
 
-function pdfFieldSource(field) {
+function pdfFieldSource(field, unit) {
+    const where = unit || 'صفحة';
     if (!field) return 'مش موجود في الملف';
-    if (field.value !== null && field.value !== undefined) return `من صفحة ${field.page}`;
+    if (field.value !== null && field.value !== undefined) return `من ${where} ${fmt(field.page)}`;
     if (field.ambiguous) return 'مش مقروء — راجعه';
     return 'مش موجود في الملف';
 }
@@ -2017,9 +2019,14 @@ function pdfCardHtml(item, index) {
     const methodValue = pdfFieldValue(item.methodAmount);
     const localValue = pdfFieldValue(item.local);
     const dateValue = item.date && item.date.value ? item.date.value : '';
-    const candidates = (field) => (field && field.ambiguous && field.candidates && field.candidates.length
-        ? `<p class="hc-pdf-cand">الملف فيه أكتر من رقم (${field.candidates.map((value) => fmt(value)).join(' · ')}) — اكتب الصح</p>`
-        : '');
+    const candidates = (field) => {
+        if (!field || !field.ambiguous) return '';
+        if (field.candidates && field.candidates.length) {
+            return `<p class="hc-pdf-cand">الملف فيه أكتر من رقم (${field.candidates.map((value) => fmt(value)).join(' · ')}) — اكتب الصح</p>`;
+        }
+        if (field.raw) return `<p class="hc-pdf-cand">اللي في الملف: <bdi>${esc(field.raw)}</bdi> — مش رقم مفهوم، اكتبه بإيدك</p>`;
+        return '';
+    };
     const others = item.otherMethods && item.otherMethods.length
         ? `<p class="hc-pdf-cand">لقيت كمان في نفس الصفحة: ${item.otherMethods.map((row) => `${row.key === 'cash' ? 'نقدي' : row.key === 'cheque' ? 'شيك' : 'أونلاين'} ${row.candidates && row.candidates.length ? row.candidates.map((value) => fmt(value)).join(' / ') : fmt(row.value)}`).join(' · ')}</p>`
         : '';
@@ -2027,7 +2034,8 @@ function pdfCardHtml(item, index) {
     return `<div class="hc-pdf-card" data-card="${index}">
         <div class="hc-pdf-head">
             <div>
-                <p class="hc-pdf-file">${esc(item.fileName)} — صفحة ${fmt(item.page)}</p>
+                <p class="hc-pdf-file">${esc(item.fileName)} — ${esc(item.unit || 'صفحة')} ${fmt(item.page)}</p>
+                ${item.rowName || item.rowCode ? `<p class="hc-pdf-file">في الملف: ${esc(item.rowName || 'من غير اسم')}${item.rowCode ? ` · كود ${esc(item.rowCode)}` : ''}</p>` : ''}
                 <p class="${badge.cls}">${esc(badge.text)}</p>
             </div>
             ${item.saved ? '<span class="hc-pdf-saved">اتحفظت</span>' : ''}
@@ -2043,25 +2051,25 @@ function pdfCardHtml(item, index) {
             <label class="hc-field" for="pdf-claim-${index}">
                 <span class="hc-label">إجمالي المطالبة</span>
                 <input id="pdf-claim-${index}" class="hc-input hc-ltr" dir="ltr" inputmode="decimal" value="${esc(claimValue)}" data-pdf-field="claim" data-pdf-index="${index}" />
-                <span class="hc-pdf-src${item.claim && item.claim.value ? '' : ' hc-pdf-src-warn'}">${esc(pdfFieldSource(item.claim))}</span>
+                <span class="hc-pdf-src${item.claim && item.claim.value ? '' : ' hc-pdf-src-warn'}">${esc(pdfFieldSource(item.claim, item.unit))}</span>
                 ${candidates(item.claim)}
             </label>
             <label class="hc-field" for="pdf-method-${index}">
                 <span class="hc-label">مبلغ الطريقة (من الجدول)</span>
                 <input id="pdf-method-${index}" class="hc-input hc-ltr" dir="ltr" inputmode="decimal" value="${esc(methodValue)}" data-pdf-field="methodAmount" data-pdf-index="${index}" />
-                <span class="hc-pdf-src${item.methodAmount && item.methodAmount.value ? '' : ' hc-pdf-src-warn'}">${esc(pdfFieldSource(item.methodAmount))}</span>
+                <span class="hc-pdf-src${item.methodAmount && item.methodAmount.value ? '' : ' hc-pdf-src-warn'}">${esc(pdfFieldSource(item.methodAmount, item.unit))}</span>
                 ${candidates(item.methodAmount)}
             </label>
             <label class="hc-field" for="pdf-local-${index}">
                 <span class="hc-label">محلي (أساس)</span>
                 <input id="pdf-local-${index}" class="hc-input hc-ltr" dir="ltr" inputmode="decimal" value="${esc(localValue)}" data-pdf-field="local" data-pdf-index="${index}" />
-                <span class="hc-pdf-src${item.local && item.local.value ? '' : ' hc-pdf-src-warn'}">${esc(pdfFieldSource(item.local))}</span>
+                <span class="hc-pdf-src${item.local && item.local.value ? '' : ' hc-pdf-src-warn'}">${esc(pdfFieldSource(item.local, item.unit))}</span>
                 ${candidates(item.local)}
             </label>
             <label class="hc-field" for="pdf-date-${index}">
                 <span class="hc-label">تاريخ السداد</span>
                 <input id="pdf-date-${index}" type="date" class="hc-input hc-ltr" value="${esc(dateValue)}" data-pdf-field="date" data-pdf-index="${index}" />
-                <span class="hc-pdf-src${dateValue ? '' : ' hc-pdf-src-warn'}">${dateValue ? `من صفحة ${item.date.page}` : 'مش موجود — هنستخدم تاريخ النهارده'}</span>
+                <span class="hc-pdf-src${dateValue ? '' : ' hc-pdf-src-warn'}">${dateValue ? `من ${esc(item.unit || 'صفحة')} ${fmt(item.date.page)}` : 'مش موجود — هنستخدم تاريخ النهارده'}</span>
             </label>
         </div>
         <label class="hc-field" for="pdf-methodkey-${index}">
@@ -2189,7 +2197,7 @@ function savePdfCard(index) {
     item.saved = true;
     item.duplicate = false;
     renderPdfCards();
-    flash('ok', `<div>اتحفظت مطالبة ${esc(client.name)}</div><div class="hc-banner-sub">المطلوب سداده <bdi>${fmt(result.dueRounded === null ? 0 : result.dueRounded)}</bdi> · من ${esc(item.fileName)} صفحة ${fmt(item.page)}</div>`);
+    flash('ok', `<div>اتحفظت مطالبة ${esc(client.name)}</div><div class="hc-banner-sub">المطلوب سداده <bdi>${fmt(result.dueRounded === null ? 0 : result.dueRounded)}</bdi> · من ${esc(item.fileName)} ${esc(item.unit || 'صفحة')} ${fmt(item.page)}</div>`);
 }
 
 async function handlePdfFiles(event) {
@@ -2231,6 +2239,76 @@ async function handlePdfFiles(event) {
     renderPdf();
 }
 
+function matchRowClient(row) {
+    const code = String(row.rowCode || '').trim();
+    if (code) {
+        const byCode = state.clients.find((client) => String(client.code || '').trim() === code || String(client.id) === code);
+        if (byCode) return { client: byCode, how: 'code' };
+    }
+    const name = normName(row.rowName || '');
+    if (name.length >= 4) {
+        const byName = state.clients.find((client) => normName(client.name) === name);
+        if (byName) return { client: byName, how: 'name' };
+        const loose = state.clients.find((client) => normName(client.name).includes(name) || name.includes(normName(client.name)));
+        if (loose) return { client: loose, how: 'name' };
+    }
+    return null;
+}
+
+async function handleClaimsFile(event) {
+    const input = event.target;
+    const file = input.files && input.files[0];
+    if (!file) return;
+    const status = document.getElementById('hc-pdf-status');
+    if (status) status.innerHTML = '<p class="hc-hint">بقرا الملف…</p>';
+    let text = '';
+    try {
+        text = await readFileText(file);
+    } catch (error) {
+        state.pdf.notes = [{ kind: 'err', text: `<bdi>${esc(file.name)}</bdi> — مش قادر أقرا الملف.` }];
+        input.value = '';
+        renderPdf();
+        return;
+    }
+    const parsed = parseClaimsFile(text);
+    input.value = '';
+    if (parsed.error) {
+        state.pdf.notes = [{ kind: 'err', text: `<bdi>${esc(file.name)}</bdi> — ${esc(parsed.error)}` }];
+        renderPdf();
+        return;
+    }
+    let matched = 0;
+    parsed.rows.forEach((row) => {
+        const card = rowToCard(row, file.name);
+        const found = matchRowClient(card);
+        card.clientId = found ? found.client.id : null;
+        card.clientHow = found ? found.how : null;
+        const client = found ? found.client : null;
+        card.methodKey = methodKeyFrom(card.methodText, client && client.methodKey ? client.methodKey : null);
+        card.otherMethods = [];
+        card.claimInput = pdfFieldValue(card.claim);
+        card.methodAmountInput = pdfFieldValue(card.methodAmount);
+        card.localInput = pdfFieldValue(card.local);
+        card.dateInput = card.date && card.date.value ? card.date.value : '';
+        card.saved = false;
+        card.duplicate = false;
+        if (found) matched += 1;
+        state.pdf.items.push(card);
+    });
+    state.pdf.notes = [{ kind: 'ok', text: `<bdi>${esc(file.name)}</bdi> — ${fmt(parsed.rows.length)} صف، ${fmt(matched)} منهم اتطابقوا مع عملاء على الجهاز.` }];
+    renderPdf();
+}
+
+function downloadClaimsSample() {
+    const rows = [
+        'name,code,claim,local,method,amount,date',
+        'صيدلية النور,1024,125480,60000,نقدي قبل 25,100000,2026-12-20',
+        'صيدلية الشفاء,2087,48200,20000,شيك قبل 25,40000,2026-12-19',
+    ];
+    const blob = new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8' });
+    downloadBlob(blob, 'claims-sample.csv');
+}
+
 function renderPdf() {
     const main = document.getElementById('hc-main');
     main.innerHTML = `
@@ -2242,6 +2320,12 @@ function renderPdf() {
                 اختار ملفات PDF
                 <input type="file" id="hc-pdf-input" accept="application/pdf,.pdf" multiple />
             </label>
+            <label class="hc-btn hc-btn-ghost hc-file">
+                استيراد مطالبات من ملف
+                <input type="file" id="hc-claims-input" accept=".json,.csv,.txt,application/json,text/csv" />
+            </label>
+            <p class="hc-hint">ملف الاستيراد: JSON أو CSV، صف لكل مطالبة — كود العميل أو اسمه، إجمالي المطالبة، المحلي، طريقة السداد، مبلغ الطريقة، والتاريخ. الملف ده للصفحات اللي مش بتتقرأ كنص (سكانر مثلاً).</p>
+            <button type="button" class="hc-link" id="hc-claims-sample">نزّل نموذج للملف</button>
             <div id="hc-pdf-status">
                 ${(state.pdf.notes || []).map((note) => `<p class="hc-pdf-note ${note.kind === 'ok' ? 'hc-pdf-note-ok' : 'hc-pdf-note-err'}">${note.text}</p>`).join('')}
             </div>
@@ -2250,6 +2334,8 @@ function renderPdf() {
         <div id="hc-pdf-cards"></div>`;
 
     document.getElementById('hc-pdf-input').addEventListener('change', handlePdfFiles);
+    document.getElementById('hc-claims-input').addEventListener('change', handleClaimsFile);
+    document.getElementById('hc-claims-sample').addEventListener('click', downloadClaimsSample);
     const clear = document.getElementById('hc-pdf-clear');
     if (clear) {
         clear.addEventListener('click', () => {
