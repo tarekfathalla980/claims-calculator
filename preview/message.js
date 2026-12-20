@@ -105,9 +105,7 @@ export function dealLine(data, bold = false) {
     const deal = data.deal === null || data.deal === undefined ? 0 : data.deal;
     const amount = bold ? `*${fmt(deal)}*` : fmt(deal);
     const tier = reachedTier(data.tiers, data.net);
-    const hasTiers = (Array.isArray(data.tiers) ? data.tiers : [])
-        .some((t) => parseNum(t && t.v) !== null && parseNum(t && t.p) !== null);
-    const tail = tier ? ` — الشريحة ${tier.name} (${tier.p}%)` : (hasTiers ? ' — أقل من أول شريحة' : '');
+    const tail = tier ? ` — الشريحة ${tier.name} (${tier.p}%)` : ' — لم يحقق الديل';
     return `خصم الديل ${amount}${tail}`;
 }
 
