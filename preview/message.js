@@ -11,11 +11,14 @@ export const DEFAULT_TEMPLATE = `[التحية] يا دكتور
 
 export const SIGN_OFF = 'مع جزيل الشكر';
 
+export const DEFAULT_ACCOUNT = '21131304956565801018';
+
 export const PLACEHOLDERS = [
     { key: '[التحية]', text: 'صباح الخير أو مساء الخير حسب ساعة الجهاز' },
     { key: '[الصيدلية]', text: 'اسم العميل' },
     { key: '[الشكر]', text: 'سطر «مع جزيل الشكر» في آخر الرسالة' },
     { key: '[المطلوب]', text: 'المطلوب سداده' },
+    { key: '[الحساب]', text: 'سطر رقم حساب الأونلاين (للعملاء اللي بيدفعوا أونلاين بس)' },
     { key: '[الشريحة1]', text: 'حالة الشريحة الأولى (وكذلك [الشريحة2] و[الشريحة3])' },
 ];
 
@@ -158,8 +161,19 @@ export function buildMessage(data) {
         body = body.replace(new RegExp(`\\[الشريحة${index + 1}\\]`, 'g'), tierInline(tier, index, net));
     });
 
+    const account = String(data.account || '').trim();
+    const accountLine = data.online && account ? `التحويل على حساب: ${account}` : '';
+    const usesAccount = template.includes('[الحساب]');
+    if (usesAccount) body = body.replace(/\[الحساب\]/g, accountLine);
+
     const numbers = inlineNumbers ? [] : numbersLines(data).concat(tierLines(tiers, net));
-    const parts = [body.trim(), numbers.map((line) => `*${line}*`).join('\n'), SIGN_OFF, tail.trim()];
+    const parts = [
+        body.trim(),
+        numbers.map((line) => `*${line}*`).join('\n'),
+        usesAccount ? '' : accountLine,
+        SIGN_OFF,
+        tail.trim(),
+    ];
     return parts.filter((part) => part).join('\n\n');
 }
 

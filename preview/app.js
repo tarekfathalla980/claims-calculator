@@ -2,7 +2,7 @@ import { SEED_CLIENTS, METHODS } from './clients.js';
 import { parseNum, fmt, pctText, formatDate, cutoffDate, whenFor, groupOf, targetsFor, othersNetFor, compute } from './calc.js';
 import { readGate, setCode, checkCode, clearGate } from './gate.js';
 import { entriesFor, totalFor, lastDateFor, dealFor } from './withdrawals.js';
-import { DEFAULT_TEMPLATE, PLACEHOLDERS, buildMessage, cardLines, findPhone, normPhone, normName, clientKey, waLink } from './message.js';
+import { DEFAULT_TEMPLATE, DEFAULT_ACCOUNT, PLACEHOLDERS, buildMessage, cardLines, findPhone, normPhone, normName, clientKey, waLink } from './message.js';
 import { readPdf, analyze } from './claims-pdf.js';
 import { parseClaimsFile, rowToCard, methodKeyFrom } from './claims-import.js';
 
@@ -15,6 +15,7 @@ const KEYS = {
     withdrawals: 'hc.withdrawals.v1',
     wd: 'hc.wd.v1',
     msgTpl: 'hc.msg.tpl.v1',
+    msgAccount: 'hc.msg.account.v1',
     msgPhones: 'hc.msg.phones.v1',
     msgContacts: 'hc.msg.contacts.v1',
 };
@@ -71,6 +72,7 @@ const state = {
     unlocked: false,
     saveTimer: null,
     template: '',
+    account: DEFAULT_ACCOUNT,
     phones: {},
     contacts: [],
     msg: { edited: false, phone: '', generated: '', from: 'none', note: '' },
@@ -196,6 +198,7 @@ function unlock() {
     state.claims = load(KEYS.claims, {}) || {};
     state.withdrawals = load(KEYS.withdrawals, {}) || {};
     state.template = load(KEYS.msgTpl, DEFAULT_TEMPLATE) || DEFAULT_TEMPLATE;
+    state.account = load(KEYS.msgAccount, DEFAULT_ACCOUNT) || DEFAULT_ACCOUNT;
     state.phones = load(KEYS.msgPhones, {}) || {};
     state.contacts = load(KEYS.msgContacts, []) || [];
     state.msg = { edited: false, phone: '', generated: '', from: 'none', clientId: null, payload: null };
@@ -868,7 +871,13 @@ function paintMessage(client, data) {
         state.msg = { clientId: client.id, edited: false, phone: found.phone, from: found.from, generated: '', payload: null };
     }
 
-    const payload = Object.assign({}, data, { client, template: state.template });
+    const method = state.calc.method || (client && client.methodKey) || '';
+    const payload = Object.assign({}, data, {
+        client,
+        template: state.template,
+        account: state.account,
+        online: String(method).startsWith('online'),
+    });
     state.msg.payload = payload;
     state.msg.generated = buildMessage(payload);
     if (!state.msg.edited) textarea.value = state.msg.generated;
@@ -2404,6 +2413,11 @@ function renderSettings() {
         <section class="hc-group">
             <h2 class="hc-group-title">رسالة العميل</h2>
             <p class="hc-hint">ده القالب اللي بيتكتب في خانة «رسالة للعميل» جوه تبويب الحساب. عدّله زي ما تحب، وبيتحفظ على الجهاز ده بس.</p>
+            <label class="hc-field" for="hc-account">
+                <span class="hc-label">رقم حساب الأونلاين</span>
+                <input id="hc-account" class="hc-input hc-ltr" dir="ltr" inputmode="numeric" value="${esc(state.account)}" autocomplete="off" />
+            </label>
+            <p class="hc-hint">السطر ده بيتكتب في رسالة العملاء اللي طريقة سدادهم أونلاين بس (أونلاين قبل 25 أو أونلاين بعد 25). النقدي والشيك مش بياخدوه.</p>
             <label class="hc-field" for="hc-tpl">
                 <span class="hc-label">قالب الرسالة</span>
                 <textarea id="hc-tpl" class="hc-input hc-textarea" rows="8" spellcheck="false">${esc(state.template || DEFAULT_TEMPLATE)}</textarea>
@@ -2461,6 +2475,11 @@ function renderSettings() {
         state.calc.amount = '';
         renderSettings();
     });
+    document.getElementById('hc-account').addEventListener('input', (event) => {
+        state.account = event.target.value;
+        save(KEYS.msgAccount, state.account);
+    });
+
     document.getElementById('hc-tpl').addEventListener('input', (event) => {
         state.template = event.target.value;
         save(KEYS.msgTpl, state.template);
