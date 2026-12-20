@@ -18,13 +18,16 @@ export const PLACEHOLDERS = [
     { key: '[الصيدلية]', text: 'اسم العميل' },
     { key: '[الشكر]', text: 'سطر «مع جزيل الشكر» في آخر الرسالة' },
     { key: '[المطلوب]', text: 'المطلوب سداده' },
+    { key: '[الخصم]', text: 'سطر «خصم الديل» مع اسم الشريحة ونسبتها' },
+    { key: '[الدفعات]', text: 'كل دفعة في سطر لوحدها' },
+    { key: '[المتبقي]', text: 'المتبقي بعد الدفعات' },
     { key: '[الحساب]', text: 'سطر حساب الشركة (للعملاء اللي بيدفعوا أونلاين بس)' },
     { key: '[الشريحة1]', text: 'حالة الشريحة الأولى (وكذلك [الشريحة2] و[الشريحة3])' },
 ];
 
 const TIER_NAMES = ['الأولى', 'الثانية', 'الثالثة'];
 
-const NUMBER_KEYS = ['[المطلوب]', '[الشريحة1]', '[الشريحة2]', '[الشريحة3]'];
+const NUMBER_KEYS = ['[المطلوب]', '[الخصم]', '[الدفعات]', '[المتبقي]', '[الشريحة1]', '[الشريحة2]', '[الشريحة3]'];
 
 export function greeting(date = new Date()) {
     const hour = date.getHours();
@@ -82,50 +85,57 @@ export function findPhone(client, saved, contacts) {
     return { phone: '', from: 'none' };
 }
 
-function pct(rate) {
-    return rate === null || rate === undefined ? '0%' : `${rate}%`;
-}
-
-function tierDealText(tier) {
-    const percent = parseNum(tier && tier.p);
-    return percent === null ? 'ديل مش مذكور في الملف' : `ديل ${percent}%`;
-}
-
-// سطور الشرائح: الشريحة اتحققت ولا لسه، وباقي كام.
-export function tierLines(tiers, net) {
+// الشريحة اللي العميل وصلها: آخر شريحة اتحققت، باسمها ونسبتها.
+export function reachedTier(tiers, net) {
     const list = (Array.isArray(tiers) ? tiers : [])
         .map((tier) => ({ v: parseNum(tier && tier.v), p: parseNum(tier && tier.p) }))
-        .filter((tier) => tier.v !== null && tier.v > 0)
+        .filter((tier) => tier.v !== null && tier.p !== null && tier.v > 0)
         .sort((a, b) => a.v - b.v);
-
-    if (!list.length) return ['مفيش شرائح أو تارجت للعميل ده في الملف'];
-
-    return list.map((tier, index) => {
-        const name = TIER_NAMES[index] || String(index + 1);
-        const head = `الشريحة ${name}: تارجت ${fmt(tier.v)} — ${tierDealText({ p: tier.p })}`;
-        if (net !== null && net >= tier.v) return `${head} — ✅ اتحققت (وصلناها بـ ${fmt(net)})`;
-        const left = net === null ? tier.v : tier.v - net;
-        return `${head} — ❌ لم تحقق حتى الآن — متبقي ${fmt(left)}`;
+    let hit = null;
+    list.forEach((tier, index) => {
+        if (net !== null && net !== undefined && net >= tier.v) {
+            hit = { name: TIER_NAMES[index] || String(index + 1), p: tier.p };
+        }
     });
+    return hit;
 }
 
-// سطور أرقام المطالبة، بنفس ترتيب شاشة الحاسبة.
-export function numbersLines(data) {
-    const lines = [];
-    const { claim, methodAmount, settle, local, rate, deal, due, paid, remaining } = data;
+// سطر خصم الديل: المبلغ، وبعده الشريحة اللي خدها العميل ونسبتها.
+export function dealLine(data, bold = false) {
+    const deal = data.deal === null || data.deal === undefined ? 0 : data.deal;
+    const amount = bold ? `*${fmt(deal)}*` : fmt(deal);
+    const tier = reachedTier(data.tiers, data.net);
+    const hasTiers = (Array.isArray(data.tiers) ? data.tiers : [])
+        .some((t) => parseNum(t && t.v) !== null && parseNum(t && t.p) !== null);
+    const tail = tier ? ` — الشريحة ${tier.name} (${tier.p}%)` : (hasTiers ? ' — أقل من أول شريحة' : '');
+    return `خصم الديل ${amount}${tail}`;
+}
 
-    if (claim !== null && claim !== undefined) lines.push(`إجمالي المطالبة: ${fmt(claim)}`);
-    if (methodAmount !== null && methodAmount !== undefined) {
-        lines.push(`مبلغ السداد: ${fmt(methodAmount)}${settle === null || settle === undefined ? '' : ` — خصم السداد: ${fmt(settle)}`}`);
-    }
-    if (local !== null && local !== undefined && local > 0) {
-        lines.push(`المحلي: ${fmt(local)} — ديل ${pct(rate)}: ${fmt(deal === null || deal === undefined ? 0 : deal)}`);
-    }
-    if (due !== null && due !== undefined) {
-        lines.push(`المطلوب سداده: ${fmt(due)}`);
-        if ((paid !== null && paid !== undefined && paid > 0) || remaining !== null) {
-            lines.push(`المسدد: ${fmt(paid || 0)} — المتبقي: ${fmt(remaining === null || remaining === undefined ? due : remaining)}`);
-        }
+// سطور تفاصيل المطالبة والسداد، بنفس الشكل اللي بيتبعت للعميل.
+export function detailsLines(data, bold = false) {
+    const lines = [];
+    const b = (text) => (bold ? `*${text}*` : text);
+    const { claim, due } = data;
+    if (claim === null || claim === undefined) return lines;
+
+    lines.push('اجمالى المطالبة');
+    lines.push(b(fmt(claim)));
+    lines.push(dealLine(data, bold));
+    if (due !== null && due !== undefined) lines.push(`المطلوب سداده ${b(fmt(due))}`);
+
+    const payments = (Array.isArray(data.payments) ? data.payments : [])
+        .map((value) => parseNum(value))
+        .filter((value) => value !== null && value > 0);
+    lines.push('تم سداد');
+    if (payments.length) payments.forEach((value) => lines.push(b(fmt(value))));
+    else lines.push('لا توجد دفعات مسجلة حتى الآن');
+
+    const remaining = data.remaining === null || data.remaining === undefined
+        ? (due === null || due === undefined ? null : due)
+        : data.remaining;
+    if (remaining !== null) {
+        lines.push('المتبقي');
+        lines.push(b(fmt(remaining)));
     }
     return lines;
 }
@@ -155,7 +165,16 @@ export function buildMessage(data) {
     body = body
         .replace(/\[التحية\]/g, greeting(data.now || new Date()))
         .replace(/\[الصيدلية\]/g, name)
-        .replace(/\[المطلوب\]/g, data.due === null || data.due === undefined ? '' : fmt(data.due));
+        .replace(/\[المطلوب\]/g, data.due === null || data.due === undefined ? '' : fmt(data.due))
+        .replace(/\[الخصم\]/g, dealLine(data))
+        .replace(/\[الدفعات\]/g, (Array.isArray(data.payments) ? data.payments : [])
+            .map((value) => parseNum(value))
+            .filter((value) => value !== null && value > 0)
+            .map((value) => fmt(value))
+            .join('\n'))
+        .replace(/\[المتبقي\]/g, data.remaining === null || data.remaining === undefined
+            ? (data.due === null || data.due === undefined ? '' : fmt(data.due))
+            : fmt(data.remaining));
 
     tiers.slice(0, 3).forEach((tier, index) => {
         body = body.replace(new RegExp(`\\[الشريحة${index + 1}\\]`, 'g'), tierInline(tier, index, net));
@@ -166,10 +185,10 @@ export function buildMessage(data) {
     const usesAccount = template.includes('[الحساب]');
     if (usesAccount) body = body.replace(/\[الحساب\]/g, accountLine);
 
-    const numbers = inlineNumbers ? [] : numbersLines(data).concat(tierLines(tiers, net));
+    const details = inlineNumbers ? [] : detailsLines(data, true);
     const parts = [
         body.trim(),
-        numbers.map((line) => `*${line}*`).join('\n'),
+        details.join('\n'),
         usesAccount ? '' : accountLine,
         SIGN_OFF,
         tail.trim(),
@@ -179,9 +198,7 @@ export function buildMessage(data) {
 
 // نفس السطور من غير علامات واتساب، لكارت الصورة.
 export function cardLines(data) {
-    return numbersLines(data)
-        .concat(tierLines(data.tiers, data.net))
-        .map((line) => line.replace(' — ✅', '\n✅').replace(' — ❌', '\n❌'));
+    return detailsLines(data, false);
 }
 
 export function waLink(phone, text) {

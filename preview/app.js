@@ -838,6 +838,7 @@ function updateCalc() {
         due: result.dueRounded,
         paid,
         remaining,
+        payments: activePayments.map((p) => parseNum(p.amount)),
     });
 }
 
@@ -888,7 +889,7 @@ function paintMessage(client, data) {
     if (note) {
         note.textContent =
             data.methodAmount === null || data.methodAmount === undefined
-                ? 'لسه مفيش أرقام مطالبة متسجلة للعميل ده، فالرسالة فيها الشرائح بس. اكتب مبلغ الطريقة في الحاسبة فوق عشان الأرقام تدخل الرسالة.'
+                ? 'لسه مفيش أرقام مطالبة متسجلة للعميل ده، فالرسالة فيها الكلام بس من غير تفاصيل المطالبة. اكتب مبلغ الطريقة في الحاسبة فوق عشان التفاصيل تدخل الرسالة.'
                 : 'واتساب بيفتح والرسالة مكتوبة جاهزة، وانت اللي بتدوس إرسال. مفيش حاجة بتتبعت لوحدها.';
     }
 
