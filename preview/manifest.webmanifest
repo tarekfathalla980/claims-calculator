@@ -1,0 +1,19 @@
+{
+    "name": "حاسبة المطالبات",
+    "short_name": "المطالبات",
+    "description": "حساب خصم السداد والديل والمطلوب سداده لكل عميل.",
+    "lang": "ar",
+    "dir": "rtl",
+    "start_url": "./",
+    "scope": "./",
+    "display": "standalone",
+    "display_override": ["standalone", "minimal-ui"],
+    "orientation": "portrait",
+    "background_color": "#f7f4ee",
+    "theme_color": "#0f6b5f",
+    "icons": [
+        { "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+        { "src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+        { "src": "./icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    ]
+}

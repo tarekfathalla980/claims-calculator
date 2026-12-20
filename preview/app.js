@@ -1,0 +1,2099 @@
+import { SEED_CLIENTS, METHODS } from './clients.js';
+import { parseNum, fmt, pctText, formatDate, cutoffDate, whenFor, groupOf, targetsFor, othersNetFor, compute } from './calc.js';
+import { readGate, setCode, checkCode, clearGate } from './gate.js';
+import { entriesFor, totalFor, lastDateFor, dealFor } from './withdrawals.js';
+import { DEFAULT_TEMPLATE, PLACEHOLDERS, buildMessage, cardLines, findPhone, normPhone, normName, clientKey, waLink } from './message.js';
+
+const KEYS = {
+    clients: 'hc.clients.v1',
+    ledger: 'hc.ledger.v1',
+    claims: 'hc.claims.v2',
+    migrated: 'hc.claims.migrated',
+    cycle: 'hc.cycle.v1',
+    withdrawals: 'hc.withdrawals.v1',
+    wd: 'hc.wd.v1',
+    msgTpl: 'hc.msg.tpl.v1',
+    msgPhones: 'hc.msg.phones.v1',
+    msgContacts: 'hc.msg.contacts.v1',
+};
+const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+
+function load(key, fallback) {
+    try {
+        const raw = localStorage.getItem(key);
+        if (!raw) return fallback;
+        const parsed = JSON.parse(raw);
+        return parsed === null ? fallback : parsed;
+    } catch (error) {
+        return fallback;
+    }
+}
+
+function save(key, value) {
+    try {
+        localStorage.setItem(key, JSON.stringify(value));
+    } catch (error) {
+        /* التخزين مش متاح */
+    }
+}
+
+function todayISO() {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+function seedClients() {
+    return SEED_CLIENTS.map((c) => ({
+        id: c.id,
+        name: c.name,
+        code: c.code,
+        merge: c.merge,
+        cycle: c.cycle,
+        methodText: c.methodText,
+        methodKey: c.methodKey,
+        t: c.t.map((x) => ({ v: x.v, p: x.p })),
+    }));
+}
+
+const state = {
+    clients: [],
+    claims: {},
+    cycle: '2026-12',
+    tab: 'calc',
+    filter: '',
+    openId: null,
+    calc: { clientId: null, claimId: null, method: 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '' },
+    withdrawals: {},
+    wd: { clientId: null, filter: '', amount: '', date: todayISO(), total: '', setOpen: false },
+    unlocked: false,
+    saveTimer: null,
+    template: '',
+    phones: {},
+    contacts: [],
+    msg: { edited: false, phone: '', generated: '', from: 'none', note: '' },
+};
+
+const app = document.getElementById('app');
+
+/* ---------- أدوات عرض ---------- */
+
+function esc(text) {
+    return String(text === null || text === undefined ? '' : text)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function field(label, id, value, opts = {}) {
+    const type = opts.type || 'text';
+    const mode = opts.inputmode ? ` inputmode="${opts.inputmode}"` : '';
+    const dir = opts.ltr ? ' dir="ltr" class="hc-input hc-ltr"' : ' class="hc-input"';
+    return `<label class="hc-field" for="${id}">
+        <span class="hc-label">${esc(label)}</span>
+        <input id="${id}" type="${type}" value="${esc(value)}"${mode}${dir} autocomplete="off" />
+    </label>`;
+}
+
+/* ---------- القفل ---------- */
+
+function renderGateSetup(message) {
+    app.innerHTML = `
+        <div class="hc-gate">
+            <div class="hc-gate-card">
+                <h1 class="hc-gate-title">حاسبة المطالبات</h1>
+                <p class="hc-gate-text">أول مرة تفتح التطبيق، اعمل كود دخول خاص بك. الكود بيتحفظ على الجهاز ده بس، ومحدش يعرفو غيرك، ومفيش أي كود جاهز في التطبيق.</p>
+                <p class="hc-notice hc-notice-compact">بياناتك بتتحفظ على الموبايل ده بس. مسح بيانات المتصفح أو شيل التطبيق بيمسحها معاهم.</p>
+                ${message ? `<p class="hc-gate-error">${esc(message)}</p>` : ''}
+                <label class="hc-field" for="gate-new">
+                    <span class="hc-label">الكود الجديد</span>
+                    <input id="gate-new" type="password" class="hc-input hc-ltr" inputmode="numeric" autocomplete="new-password" />
+                </label>
+                <label class="hc-field" for="gate-confirm">
+                    <span class="hc-label">تأكيد الكود</span>
+                    <input id="gate-confirm" type="password" class="hc-input hc-ltr" inputmode="numeric" autocomplete="new-password" />
+                </label>
+                <p class="hc-hint">٤ أرقام أو حروف على الأقل. لو نسيت الكود بعد كده، الحل الوحيد إنك تمسح الكود وتعيد الضبط، والمسح بيمسح المطالبات المسجلة على الجهاز.</p>
+                <button type="button" class="hc-btn hc-btn-primary" id="gate-save">احفظ الكود وافتح</button>
+            </div>
+        </div>`;
+
+    const submit = async () => {
+        const first = document.getElementById('gate-new').value.trim();
+        const second = document.getElementById('gate-confirm').value.trim();
+        if (first.length < 4) return renderGateSetup('الكود لازم ٤ خانات على الأقل.');
+        if (first !== second) return renderGateSetup('الكود والتأكيد مش زي بعض.');
+        await setCode(first);
+        unlock();
+    };
+
+    document.getElementById('gate-save').addEventListener('click', submit);
+    document.getElementById('gate-confirm').addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') submit();
+    });
+    document.getElementById('gate-new').focus();
+}
+
+function renderGateUnlock(message, locked) {
+    app.innerHTML = `
+        <div class="hc-gate">
+            <div class="hc-gate-card">
+                <h1 class="hc-gate-title">حاسبة المطالبات</h1>
+                <p class="hc-gate-text">اكتب كود الدخول بتاعك.</p>
+                ${message ? `<p class="hc-gate-error">${esc(message)}</p>` : ''}
+                <label class="hc-field" for="gate-code">
+                    <span class="hc-label">الكود</span>
+                    <input id="gate-code" type="password" class="hc-input hc-ltr" inputmode="numeric" autocomplete="current-password" ${locked ? 'disabled' : ''} />
+                </label>
+                <button type="button" class="hc-btn hc-btn-primary" id="gate-open" ${locked ? 'disabled' : ''}>افتح</button>
+                <button type="button" class="hc-btn hc-btn-ghost" id="gate-reset">نسيت الكود</button>
+                <p class="hc-hint">الكود محفوظ على الجهاز ده. لو مش فاكره، الضغط على «نسيت الكود» بيمسح الكود والمطالبات المسجلة على الجهاز (الأسماء والشرائح بتفضل زي ما هي).</p>
+            </div>
+        </div>`;
+
+    if (locked) return;
+
+    let tries = 0;
+    const submit = async () => {
+        const code = document.getElementById('gate-code').value.trim();
+        if (!code) return;
+        const ok = await checkCode(code);
+        if (ok) return unlock();
+        tries += 1;
+        if (tries >= 5) {
+            renderGateUnlock('محاولات كتير غلط. استنى ٣٠ ثانية وجرب تاني.', true);
+            setTimeout(() => renderGateUnlock('جرب الكود تاني.', false), 30000);
+            return;
+        }
+        renderGateUnlock('الكود غلط، جرب تاني.', false);
+    };
+
+    document.getElementById('gate-open').addEventListener('click', submit);
+    document.getElementById('gate-code').addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') submit();
+    });
+    document.getElementById('gate-reset').addEventListener('click', () => {
+        const answer = window.prompt('المسح بيمسح الكود وكل المطالبات المسجلة على الجهاز. اكتب «مسح» للمتابعة.');
+        if (answer !== null && answer.trim() === 'مسح') {
+            clearGate();
+            state.claims = {};
+            save(KEYS.ledger, {});
+            renderGateSetup('الكود اتشال. اعمل كود جديد.');
+        }
+    });
+    document.getElementById('gate-code').focus();
+}
+
+function unlock() {
+    state.unlocked = true;
+    state.clients = load(KEYS.clients, null) || seedClients();
+    state.cycle = load(KEYS.cycle, '2026-12');
+    migrateClaims();
+    state.claims = load(KEYS.claims, {}) || {};
+    state.withdrawals = load(KEYS.withdrawals, {}) || {};
+    state.template = load(KEYS.msgTpl, DEFAULT_TEMPLATE) || DEFAULT_TEMPLATE;
+    state.phones = load(KEYS.msgPhones, {}) || {};
+    state.contacts = load(KEYS.msgContacts, []) || [];
+    state.msg = { edited: false, phone: '', generated: '', from: 'none', clientId: null, payload: null };
+    state.tab = 'calc';
+    const lastWd = load(KEYS.wd, null);
+    state.wd = {
+        clientId: lastWd && lastWd.last && state.clients.some((c) => c.id === lastWd.last) ? lastWd.last : null,
+        filter: '',
+        amount: '',
+        date: todayISO(),
+        total: '',
+        setOpen: false,
+    };
+    const first = state.clients[0];
+    state.calc = { clientId: first ? first.id : null, claimId: null, method: 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '' };
+    if (first) state.calc = Object.assign(state.calc, entryFor(first));
+    renderShell();
+}
+
+function lock() {
+    flushEntry();
+    state.unlocked = false;
+    state.clients = [];
+    state.claims = {};
+    state.withdrawals = {};
+    state.wd = { clientId: null, filter: '', amount: '', date: todayISO(), total: '', setOpen: false };
+    renderGateUnlock();
+}
+
+/* ---------- الهيكل ---------- */
+
+function updateFact() {
+    const el = document.querySelector('.hc-fact');
+    if (el) el.textContent = state.clients.length ? `${state.clients.length} عميل` : 'مفيش عملاء بعد';
+}
+
+function renderShell() {
+    app.innerHTML = `
+        <div class="hc-page">
+            <header class="hc-head">
+                <h1 class="hc-title">حساب المطالبات</h1>
+                <p class="hc-fact">${state.clients.length ? `${state.clients.length} عميل` : 'مفيش عملاء بعد'}</p>
+                <p class="hc-intro">اختار العميل وطريقة السداد وتاريخه، واكتب أرقام المطالبة من الجدول. الصفحة تحسب خصم السداد والديل والمطلوب سداده، وتخصم اللي اتدفع وتفضل محفوظة على العميل.</p>
+            </header>
+            <nav class="hc-nav">
+                <button type="button" data-tab="calc" class="hc-nav-btn">الحساب</button>
+                <button type="button" data-tab="wd" class="hc-nav-btn">مسحوبات</button>
+                <button type="button" data-tab="clients" class="hc-nav-btn">العملاء</button>
+                <button type="button" data-tab="settings" class="hc-nav-btn">الإعدادات</button>
+            </nav>
+            <div id="hc-ticker-slot"></div>
+            <main id="hc-main"></main>
+        </div>`;
+
+    app.querySelectorAll('[data-tab]').forEach((button) => {
+        button.addEventListener('click', () => {
+            if (state.tab === 'calc') flushEntry();
+            state.tab = button.dataset.tab;
+            renderTab();
+        });
+    });
+
+    renderTab();
+}
+
+function clearFlash() {
+    const box = document.getElementById('hc-flash');
+    if (box) box.remove();
+}
+
+function flash(kind, html) {
+    clearFlash();
+    const main = document.getElementById('hc-main');
+    if (!main) return;
+    const box = document.createElement('div');
+    box.id = 'hc-flash';
+    box.className = `hc-banner ${kind === 'ok' ? 'hc-banner-ok' : 'hc-banner-err'}`;
+    box.setAttribute('role', kind === 'ok' ? 'status' : 'alert');
+    box.innerHTML = html;
+    const slot = document.getElementById('hc-ticker-slot');
+    if (slot && slot.parentNode === main.parentNode) main.parentNode.insertBefore(box, slot);
+    else main.parentNode.insertBefore(box, main);
+    try {
+        box.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    } catch (error) {
+        box.scrollIntoView();
+    }
+}
+
+function renderTab() {
+    clearFlash();
+    renderTicker();
+    app.querySelectorAll('[data-tab]').forEach((button) => {
+        button.setAttribute('aria-current', button.dataset.tab === state.tab ? 'page' : 'false');
+    });
+    if (state.tab === 'calc') renderCalc();
+    else if (state.tab === 'wd') renderWithdrawals();
+    else if (state.tab === 'clients') {
+        if (state.editing) renderClientForm();
+        else renderClients();
+    } else renderSettings();
+}
+
+/* ---------- شريط ملخص المطالبات المتحرك ---------- */
+
+function claimsLabel(count) {
+    if (!count) return 'مفيش مطالبات';
+    if (count === 1) return 'مطالبة واحدة';
+    if (count === 2) return 'مطالبتين';
+    if (count <= 10) return `${count} مطالبات`;
+    return `${count} مطالبة`;
+}
+
+function tickerRows() {
+    return state.clients
+        .map((client) => {
+            const stats = claimStats(claimsFor(client.id));
+            return { id: client.id, name: client.name, count: stats.count, total: stats.total, paid: stats.paid, open: stats.open, has: stats.count > 0 || stats.paid > 0 };
+        })
+        .filter((row) => row.has);
+}
+
+function renderTicker() {
+    const slot = document.getElementById('hc-ticker-slot');
+    if (!slot) return;
+    if (state.tab !== 'calc' || !state.unlocked) {
+        slot.innerHTML = '';
+        slot.dataset.sig = '';
+        return;
+    }
+    const rows = tickerRows();
+    const sig = JSON.stringify([state.clients.length, rows.map((r) => [r.id, r.count, r.total, r.paid, r.open])]);
+    if (slot.dataset.sig === sig) return;
+    slot.dataset.sig = sig;
+
+    if (!state.clients.length) {
+        slot.innerHTML = '<div class="hc-ticker hc-ticker-empty"><span class="hc-ticker-note">مفيش عملاء لسه، فمفيش مطالبات تتلخص.</span></div>';
+        return;
+    }
+    if (!rows.length) {
+        slot.innerHTML = '<div class="hc-ticker hc-ticker-empty"><span class="hc-ticker-note">مفيش مطالبات مسجلة لسه. أول ما تحسب مطالبة لعميل هتلاقيها هنا.</span></div>';
+        return;
+    }
+
+    const items = rows.map((row) => `<button type="button" class="hc-ticker-item" data-tick="${esc(row.id)}">
+            <span class="hc-ticker-name">${esc(row.name)}</span>
+            <span class="hc-ticker-chip">عدد المطالبات <bdi>${fmt(row.count)}</bdi></span>
+            <span class="hc-ticker-chip">الإجمالي <bdi>${fmt(row.total)}</bdi></span>
+            <span class="hc-ticker-chip">المسدد <bdi>${fmt(row.paid)}</bdi></span>
+            <span class="hc-ticker-chip${row.open > 0 ? ' hc-ticker-open' : ''}">المفتوح <bdi>${fmt(row.open)}</bdi></span>
+        </button>`).join('');
+
+    const reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    const seconds = Math.max(24, rows.length * 6);
+    slot.innerHTML = `<div class="hc-ticker${reduce ? ' hc-ticker-static' : ''}" aria-label="ملخص مطالبات العملاء">
+        <div class="hc-ticker-track"${reduce ? '' : ` style="animation-duration:${seconds}s"`}>
+            <span class="hc-ticker-seq">${items}</span>${reduce ? '' : `<span class="hc-ticker-seq" aria-hidden="true">${items}</span>`}
+        </div>
+    </div>`;
+
+    slot.querySelectorAll('[data-tick]').forEach((button) => {
+        button.addEventListener('click', () => {
+            const client = state.clients.find((c) => c.id === button.dataset.tick);
+            if (!client) return;
+            state.calc.clientId = client.id;
+            if (client.methodKey) state.calc.method = client.methodKey;
+            state.tab = 'calc';
+            renderTab();
+            try {
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            } catch (error) {
+                window.scrollTo(0, 0);
+            }
+        });
+    });
+}
+
+/* ---------- الحساب ---------- */
+
+function currentClient() {
+    return state.clients.find((c) => c.id === state.calc.clientId) || state.clients[0] || null;
+}
+
+function cycleLabel(cycle) {
+    const text = String(cycle || '');
+    if (!/^\d{4}-\d{2}$/.test(text)) return text || '—';
+    const year = text.slice(0, 4);
+    const month = Number(text.slice(5, 7));
+    return `${MONTHS[month - 1] || text.slice(5, 7)} ${year}`;
+}
+
+function claimsFor(id) {
+    const list = state.claims[id];
+    return Array.isArray(list) ? list : [];
+}
+
+function setClaims(id, list) {
+    const next = Object.assign({}, state.claims);
+    if (Array.isArray(list) && list.length) next[id] = list;
+    else delete next[id];
+    state.claims = next;
+    save(KEYS.claims, state.claims);
+    renderTicker();
+}
+
+function claimStats(list) {
+    const claims = Array.isArray(list) ? list : [];
+    const total = claims.reduce((sum, claim) => sum + (parseNum(claim.claim) || 0), 0);
+    const paid = claims.reduce(
+        (sum, claim) => sum + (Array.isArray(claim.payments) ? claim.payments : []).reduce((inner, p) => inner + (parseNum(p.amount) || 0), 0),
+        0
+    );
+    return { count: claims.length, total, paid, open: Math.max(total - paid, 0) };
+}
+
+function claimById(clientId, claimId) {
+    return claimsFor(clientId).find((claim) => claim.id === claimId) || null;
+}
+
+function claimForCycle(clientId, cycle) {
+    const list = claimsFor(clientId);
+    const same = list.filter((claim) => claim.cycle === cycle);
+    if (same.length) return same[same.length - 1];
+    return list.length ? list[list.length - 1] : null;
+}
+
+function pickClaim(client) {
+    const list = claimsFor(client.id);
+    if (state.calc.claimId) {
+        const found = list.find((claim) => claim.id === state.calc.claimId);
+        if (found) return found;
+    }
+    const sameCycle = list.filter((claim) => claim.cycle === state.cycle);
+    return sameCycle.length ? sameCycle[sameCycle.length - 1] : null;
+}
+
+function entryFor(client) {
+    const claim = pickClaim(client);
+    if (!claim) return {};
+    return {
+        claimId: claim.id,
+        method: claim.method || client.methodKey || 'cash-before',
+        date: claim.date || todayISO(),
+        methodAmount: claim.methodAmount || '',
+        local: claim.local || '',
+        claim: claim.claim || '',
+    };
+}
+
+function refreshClaimPicker(client) {
+    const select = document.getElementById('hc-claim-pick');
+    if (!select || !client) return;
+    const active = pickClaim(client);
+    const list = claimsFor(client.id);
+    select.innerHTML =
+        `<option value="__new__"${active ? '' : ' selected'}>مطالبة جديدة${state.cycle ? ` (${esc(cycleLabel(state.cycle))})` : ''}</option>` +
+        list
+            .map((claim) => `<option value="${esc(claim.id)}"${active && active.id === claim.id ? ' selected' : ''}>${esc(cycleLabel(claim.cycle))} — ${esc(formatDate(claim.date))} — المطلوب ${claim.due === null || claim.due === undefined ? '—' : fmt(claim.due)}</option>`)
+            .join('');
+}
+
+function migrateClaims() {
+    try {
+        if (localStorage.getItem(KEYS.migrated) === '1') return;
+        let old = {};
+        try {
+            old = JSON.parse(localStorage.getItem(KEYS.ledger) || '{}') || {};
+        } catch (error) {
+            old = {};
+        }
+        const next = {};
+        Object.keys(old).forEach((clientId) => {
+            const row = old[clientId] || {};
+            const payments = Array.isArray(row.payments) ? row.payments.slice() : [];
+            const entry = row.entry || null;
+            if (!entry && !payments.length) return;
+            const client = state.clients.find((c) => c.id === clientId) || null;
+            const date = (entry && entry.date) || (payments[0] && payments[0].date) || todayISO();
+            const month = String(date).slice(0, 7);
+            next[clientId] = [
+                {
+                    id: `claim-${clientId}-migrated`,
+                    cycle: /^\d{4}-\d{2}$/.test(month) ? month : state.cycle,
+                    date,
+                    methodAmount: entry ? String(entry.methodAmount || '') : '',
+                    local: entry ? String(entry.local || '') : '',
+                    claim: entry ? String(entry.claim || '') : '',
+                    method: (entry && entry.method) || (client && client.methodKey) || 'cash-before',
+                    due: entry && entry.due !== undefined && entry.due !== null ? entry.due : null,
+                    payments,
+                    migrated: true,
+                },
+            ];
+        });
+        localStorage.setItem(KEYS.claims, JSON.stringify(next));
+        localStorage.setItem(KEYS.migrated, '1');
+        state.claims = next;
+    } catch (error) {
+        /* التخزين مش متاح */
+    }
+}
+
+function renderCalc() {
+    const client = currentClient();
+    const main = document.getElementById('hc-main');
+    if (!client) {
+        main.innerHTML = `
+            <section class="hc-group">
+                <h2 class="hc-group-title">ابدأ بأول عميل</h2>
+                <p class="hc-hint">ضيف عميل واكتب اسمه وكوده وكود الضم وطريقة السداد، وبعدها شرايح الديل: مبلغ كل شريحة ونسبتها. تقدر تسيب شريحة أو اتنين فاضيين وتكمّلهم بعدين.</p>
+                <p class="hc-notice hc-notice-compact">كل اللي بتكتبه بيتحفظ على الموبايل ده بس، ومحدش تاني بيشوفه.</p>
+                <button type="button" class="hc-btn hc-btn-primary" id="hc-first-client">ضيف أول عميل</button>
+                <label class="hc-btn hc-btn-ghost hc-file">
+                    استيراد ملف العملاء
+                    <input type="file" id="hc-import-first" />
+                </label>
+                <div id="hc-import-first-status"></div>
+            </section>`;
+        document.getElementById('hc-first-client').addEventListener('click', () => {
+            state.editing = 'new';
+            state.tab = 'clients';
+            renderTab();
+        });
+        document.getElementById('hc-import-first').addEventListener('change', async (event) => {
+            const input = event.target;
+            const file = input.files && input.files[0];
+            if (!file) return;
+            const status = document.getElementById('hc-import-first-status');
+            if (status) status.innerHTML = '<p class="hc-hint">بستورد الملف…</p>';
+            const result = await importClientsFile(file);
+            input.value = '';
+            if (result.error) {
+                if (status) status.innerHTML = '';
+                flash('err', `<div>مفيش استيراد</div><div class="hc-banner-sub">${esc(result.error)}</div>`);
+                return;
+            }
+            state.tab = 'clients';
+            state.editing = null;
+            renderTab();
+            flash('ok', `<div>تم استيراد ${result.total} عميل من الملف</div><div class="hc-banner-sub">اضغط على أي عميل تعدّله، أو افتح تبويب الحساب تحسب مطالبة.</div>`);
+        });
+        return;
+    }
+    const group = groupOf(client, state.clients);
+    const targets = targetsFor(client, state.clients);
+    const when = whenFor(state.calc.date, state.cycle);
+    const activeClaim = pickClaim(client);
+    const meta = [
+        `كود ${client.code || '—'}`,
+        client.merge.trim() ? `كود الضم ${client.merge}` : '',
+        client.methodText ? `طريقة السداد في مطالبته: ${client.methodText}` : '',
+    ].filter(Boolean).join(' · ');
+
+    main.innerHTML = `
+        <section class="hc-group">
+            <label class="hc-field" for="hc-client">
+                <span class="hc-label">العميل</span>
+                <select id="hc-client" class="hc-input hc-select">
+                    ${state.clients.map((c) => `<option value="${esc(c.id)}"${c.id === client.id ? ' selected' : ''}>${esc(c.name)}${c.code ? ` (${esc(c.code)})` : ''}</option>`).join('')}
+                </select>
+            </label>
+            <p class="hc-hint">${esc(meta)}</p>
+            <label class="hc-field" for="hc-claim-pick">
+                <span class="hc-label">المطالبة</span>
+                <select id="hc-claim-pick" class="hc-input hc-select">
+                    <option value="__new__"${activeClaim ? '' : ' selected'}>مطالبة جديدة${state.cycle ? ` (${esc(cycleLabel(state.cycle))})` : ''}</option>
+                    ${claimsFor(client.id).map((claim) => `<option value="${esc(claim.id)}"${activeClaim && activeClaim.id === claim.id ? ' selected' : ''}>${esc(cycleLabel(claim.cycle))} — ${esc(formatDate(claim.date))} — المطلوب ${claim.due === null || claim.due === undefined ? '—' : fmt(claim.due)}</option>`).join('')}
+                </select>
+            </label>
+            <ul class="hc-targets">
+                ${targets.map((t, index) => {
+                    const value = parseNum(t.v);
+                    const percent = parseNum(t.p);
+                    return `<li><span class="hc-target-label">هدف ${index + 1}</span><bdi>${value === null ? 'من غير قيمة' : fmt(value)}</bdi><bdi>${percent === null ? 'من غير نسبة' : `${percent}%`}</bdi></li>`;
+                }).join('')}
+            </ul>
+
+            <p class="hc-label hc-label-spaced">طريقة السداد</p>
+            <div class="hc-methods">
+                ${METHODS.map((m) => `<button type="button" class="hc-method" data-method="${m.key}" aria-pressed="${state.calc.method === m.key}">${m.label}</button>`).join('')}
+            </div>
+
+            <label class="hc-field" for="hc-date">
+                <span class="hc-label">تاريخ السداد</span>
+                <input id="hc-date" type="date" class="hc-input hc-ltr" value="${esc(state.calc.date)}" />
+            </label>
+            <p class="hc-hint">السداد ${when === 'before' ? 'قبل 25' : 'بعد 25'} · آخر يوم لقبل 25 <bdi>${formatDate(cutoffDate(state.cycle))}</bdi></p>
+
+            ${field('مبلغ الطريقة (من الجدول)', 'hc-method-amount', state.calc.methodAmount, { inputmode: 'decimal', ltr: true })}
+            <div class="hc-pair">
+                ${field('إجمالي المطالبة', 'hc-claim', state.calc.claim, { inputmode: 'decimal', ltr: true })}
+                ${field('محلي (أساس)', 'hc-local', state.calc.local, { inputmode: 'decimal', ltr: true })}
+            </div>
+            <div id="hc-merge"></div>
+        </section>
+
+        <section class="hc-group">
+            <h2 class="hc-group-title">النتيجة</h2>
+            <div id="hc-result"></div>
+        </section>
+
+        <section class="hc-group">
+            <h2 class="hc-group-title">السداد</h2>
+            <div id="hc-payments"></div>
+        </section>
+
+        <section class="hc-group">
+            <h2 class="hc-group-title">رسالة للعميل</h2>
+            <div id="hc-msg">
+                <label class="hc-field" for="hc-msg-phone">
+                    <span class="hc-label">رقم موبايل العميل</span>
+                    <input id="hc-msg-phone" type="tel" class="hc-input hc-ltr" dir="ltr" inputmode="tel" placeholder="01xxxxxxxxx" autocomplete="off" />
+                </label>
+                <p class="hc-hint" id="hc-msg-phone-hint"></p>
+                <label class="hc-field" for="hc-msg-text">
+                    <span class="hc-label">نص الرسالة</span>
+                    <textarea id="hc-msg-text" class="hc-input hc-textarea" rows="12" spellcheck="false"></textarea>
+                </label>
+                <div class="hc-msg-actions">
+                    <button type="button" class="hc-btn hc-btn-primary" id="hc-msg-wa">إرسال على واتساب</button>
+                    <button type="button" class="hc-btn hc-btn-ghost" id="hc-msg-img">إرسال كصورة</button>
+                    <button type="button" class="hc-btn hc-btn-ghost" id="hc-msg-copy">نسخ الرسالة</button>
+                    <button type="button" class="hc-link" id="hc-msg-reset" hidden>رجّع النص الأصلي</button>
+                </div>
+                <p class="hc-hint" id="hc-msg-note">واتساب بيفتح والرسالة مكتوبة جاهزة، وانت اللي بتدوس إرسال. مفيش حاجة بتتبعت لوحدها.</p>
+            </div>
+        </section>`;
+
+    document.getElementById('hc-client').addEventListener('change', (event) => {
+        flushEntry();
+        const next = state.clients.find((c) => c.id === event.target.value);
+        if (!next) return;
+        state.calc = Object.assign(
+            { clientId: next.id, claimId: null, method: next.methodKey || 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '' },
+            entryFor(next)
+        );
+        renderCalc();
+    });
+
+    document.getElementById('hc-claim-pick').addEventListener('change', (event) => {
+        flushEntry();
+        const value = event.target.value;
+        if (value === '__new__') {
+            state.calc.claimId = null;
+            state.calc.method = client.methodKey || 'cash-before';
+            state.calc.date = todayISO();
+            state.calc.methodAmount = '';
+            state.calc.local = '';
+            state.calc.claim = '';
+            state.calc.amount = '';
+            renderCalc();
+            return;
+        }
+        const claim = claimById(client.id, value);
+        if (!claim) return;
+        state.calc = Object.assign(
+            { clientId: client.id, claimId: claim.id, amount: '' },
+            {
+                method: claim.method || client.methodKey || 'cash-before',
+                date: claim.date || todayISO(),
+                methodAmount: claim.methodAmount || '',
+                local: claim.local || '',
+                claim: claim.claim || '',
+            }
+        );
+        renderCalc();
+    });
+
+    main.querySelectorAll('[data-method]').forEach((button) => {
+        button.addEventListener('click', () => {
+            state.calc.method = button.dataset.method;
+            main.querySelectorAll('[data-method]').forEach((other) => {
+                other.setAttribute('aria-pressed', other.dataset.method === state.calc.method ? 'true' : 'false');
+            });
+            updateCalc();
+        });
+    });
+
+    document.getElementById('hc-date').addEventListener('change', (event) => {
+        state.calc.date = event.target.value;
+        const when2 = whenFor(state.calc.date, state.cycle);
+        const hint = main.querySelector('.hc-hint');
+        if (hint) hint.innerHTML = `السداد ${when2 === 'before' ? 'قبل 25' : 'بعد 25'} · آخر يوم لقبل 25 <bdi>${formatDate(cutoffDate(state.cycle))}</bdi>`;
+        updateCalc();
+    });
+
+    ['hc-method-amount', 'hc-claim', 'hc-local'].forEach((id) => {
+        document.getElementById(id).addEventListener('input', (event) => {
+            if (id === 'hc-method-amount') state.calc.methodAmount = event.target.value;
+            if (id === 'hc-claim') state.calc.claim = event.target.value;
+            if (id === 'hc-local') state.calc.local = event.target.value;
+            updateCalc();
+            scheduleSave();
+        });
+    });
+    bindMessage(client);
+    updateCalc();
+}
+
+function updateCalc() {
+    const client = currentClient();
+    if (!client) return;
+    const activeClaim = pickClaim(client);
+    const group = groupOf(client, state.clients);
+    const targets = targetsFor(client, state.clients);
+    const othersNet = othersNetFor(client, state.clients, state.claims, state.cycle);
+    const result = compute(
+        {
+            methodAmount: parseNum(state.calc.methodAmount),
+            local: parseNum(state.calc.local),
+            claim: parseNum(state.calc.claim),
+            otherNet: othersNet,
+        },
+        client,
+        state.clients
+    );
+
+    const filled = targets.filter((t) => parseNum(t.v) !== null && parseNum(t.p) !== null).length;
+    const pctOnly = targets.filter((t) => parseNum(t.v) === null && parseNum(t.p) !== null).length;
+    const started = parseNum(state.calc.methodAmount) !== null;
+
+    let resultHtml = '';
+    if (filled === 0 && pctOnly === 0) {
+        resultHtml += '<p class="hc-note hc-note-warn">مفيش أهداف مسجلة للعميل ده، فالديل صفر. اكتب الأهداف من تبويب العملاء.</p>';
+    } else if (filled === 0 && pctOnly > 0) {
+        resultHtml += '<p class="hc-note hc-note-warn">مسجل نسبة الشريحة بس من غير قيمتها، فالديل صفر لحد ما تكتب قيم الأهداف من تبويب العملاء.</p>';
+    } else if (filled > 0 && filled < 3) {
+        resultHtml += `<p class="hc-note">مسجل ${filled} من 3 شرائح كاملة للعميل ده. كمّل الباقي من تبويب العملاء.</p>`;
+    }
+
+    if (!started) {
+        resultHtml += '<p class="hc-note">اكتب مبلغ الطريقة من الجدول عشان الحساب يبدأ.</p>';
+    } else {
+        resultHtml += `
+            <dl class="hc-result">
+                <div class="hc-row"><dt>مبلغ الطريقة (من الجدول)</dt><dd><bdi>${fmt(result.methodAmount)}</bdi></dd></div>
+                <div class="hc-row"><dt>خصم السداد</dt><dd>${result.settle === null ? 'اكتب إجمالي المطالبة' : `<bdi>${fmt(result.settle)}</bdi>`}</dd></div>
+                <div class="hc-row"><dt>الشريحة المحققة</dt><dd>${result.rate === null ? 'أقل من أول شريحة' : `<bdi>${fmt(result.tierValue)}</bdi> بنسبة <bdi>${pctText(result.rate)}</bdi>`}</dd></div>
+                <div class="hc-row"><dt>الديل على المحلي (${pctText(result.rate)})</dt><dd><bdi>${fmt(result.deal)}</bdi></dd></div>
+                <div class="hc-row hc-row-total"><dt>المطلوب سداده</dt><dd><bdi>${fmt(result.dueRounded === null ? 0 : result.dueRounded)}</bdi></dd></div>
+            </dl>
+            <p class="hc-hint">خصم السداد = إجمالي المطالبة − مبلغ الطريقة</p>
+            ${result.due !== null && result.dueRounded !== null && Math.abs(result.due - result.dueRounded) > 0.0001 ? `<p class="hc-hint">المحسوب قبل التقريب لأقرب 5: <bdi>${fmt(result.due)}</bdi></p>` : ''}
+            ${result.nextValue !== null ? `<p class="hc-hint">باقي <bdi>${fmt(result.remaining)}</bdi> للشريحة الجاية (<bdi>${pctText(result.nextPct)}</bdi> عند <bdi>${fmt(result.nextValue)}</bdi>)</p>` : ''}`;
+    }
+    document.getElementById('hc-result').innerHTML = resultHtml;
+
+    const mergeBox = document.getElementById('hc-merge');
+    if (mergeBox) {
+        if (group.length > 1) {
+            const others = group.filter((c) => c.id !== client.id);
+            mergeBox.innerHTML = `
+                <p class="hc-hint">باقي حسابات الضم (${others.length} حساب) بيتحسبوا مع بعض في الشريحة: <bdi>${fmt(othersNet)}</bdi></p>
+                <ul class="hc-targets">
+                    ${others.map((other) => {
+                        const siblingClaim = claimForCycle(other.id, state.cycle);
+                        const amount = siblingClaim ? parseNum(siblingClaim.methodAmount) : null;
+                        return `<li><span class="hc-target-label">${esc(other.name)}${other.code ? ` · ${esc(other.code)}` : ''}</span><bdi>${amount !== null && amount > 0 ? fmt(amount) : 'من غير مطالبة مسجلة'}</bdi></li>`;
+                    }).join('')}
+                </ul>`;
+        } else {
+            mergeBox.innerHTML = '';
+        }
+    }
+
+    const activePayments = activeClaim && Array.isArray(activeClaim.payments) ? activeClaim.payments : [];
+    const paid = activePayments.reduce((sum, p) => sum + (parseNum(p.amount) || 0), 0);
+    const remaining = result.dueRounded === null ? null : result.dueRounded - paid;
+    document.getElementById('hc-payments').innerHTML = `
+        <dl class="hc-result">
+            <div class="hc-row"><dt>المدفوع</dt><dd><bdi>${fmt(paid)}</bdi></dd></div>
+            <div class="hc-row"><dt>المتبقي</dt><dd>${remaining === null ? '—' : `<bdi>${fmt(remaining)}</bdi>`}</dd></div>
+        </dl>
+        ${field('المبلغ المدفوع', 'hc-pay-amount', state.calc.amount, { inputmode: 'decimal', ltr: true })}
+        <p class="hc-hint">سيبها فاضية لو دفع المتبقي كله، والسداد بيتسجل بتاريخ السداد اللي فوق.</p>
+        <button type="button" class="hc-btn hc-btn-primary" id="hc-add-pay">سجّل السداد</button>
+        <ul class="hc-payments">
+            ${activePayments.map((p) => `<li><span>${esc(formatDate(p.date))}</span><bdi>${fmt(parseNum(p.amount) || 0)}</bdi><button type="button" class="hc-link" data-del-pay="${esc(p.id)}">امسح</button></li>`).join('')}
+        </ul>`;
+
+    document.getElementById('hc-pay-amount').addEventListener('input', (event) => {
+        state.calc.amount = event.target.value;
+    });
+    document.getElementById('hc-add-pay').addEventListener('click', () => {
+        const typed = parseNum(state.calc.amount);
+        const amount = typed !== null ? typed : (remaining !== null && remaining > 0 ? remaining : null);
+        if (amount === null || amount <= 0) return;
+        const list = claimsFor(client.id).slice();
+        let index = list.findIndex((claim) => claim.id === state.calc.claimId);
+        if (index < 0) {
+            const created = {
+                id: `claim-${Date.now()}`,
+                cycle: state.cycle,
+                date: state.calc.date || todayISO(),
+                methodAmount: state.calc.methodAmount || '',
+                local: state.calc.local || '',
+                claim: state.calc.claim || '',
+                method: state.calc.method,
+                due: result.dueRounded,
+                payments: [],
+            };
+            list.push(created);
+            index = list.length - 1;
+            state.calc.claimId = created.id;
+        }
+        const payment = { id: `pay-${Date.now()}`, date: state.calc.date || todayISO(), amount: String(amount) };
+        list[index] = Object.assign({}, list[index], { payments: [...(Array.isArray(list[index].payments) ? list[index].payments : []), payment] });
+        setClaims(client.id, list);
+        state.calc.amount = '';
+        renderCalc();
+    });
+    document.getElementById('hc-payments').querySelectorAll('[data-del-pay]').forEach((button) => {
+        button.addEventListener('click', () => {
+            const list = claimsFor(client.id).slice();
+            const index = list.findIndex((claim) => claim.id === state.calc.claimId);
+            if (index >= 0) {
+                list[index] = Object.assign({}, list[index], {
+                    payments: (Array.isArray(list[index].payments) ? list[index].payments : []).filter((p) => p.id !== button.dataset.delPay),
+                });
+                setClaims(client.id, list);
+            }
+            renderCalc();
+        });
+    });
+
+    paintMessage(client, {
+        tiers: targets,
+        net: result.netForTier,
+        claim: parseNum(state.calc.claim),
+        methodAmount: parseNum(state.calc.methodAmount),
+        settle: result.settle,
+        local: parseNum(state.calc.local),
+        rate: result.rate,
+        deal: result.deal,
+        due: result.dueRounded,
+        paid,
+        remaining,
+    });
+}
+
+/* ---------- رسالة للعميل ---------- */
+
+function autosizeTextarea(el) {
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight + 12, 1200)}px`;
+}
+
+function phoneSourceText(from, phone) {
+    if (from === 'saved' && phone) return 'الرقم ده محفوظ على الجهاز للعميل ده، وتقدر تغيّره في أي وقت.';
+    if (from === 'client') return 'الرقم جاي مع بيانات العميل المحفوظة على الجهاز.';
+    if (from === 'code') return 'الرقم جاي من ملف أرقام العملاء بكود العميل.';
+    if (from === 'name') return 'الرقم جاي من ملف أرقام العملاء بالاسم.';
+    return 'مفيش رقم محفوظ للعميل ده. لو سيبته فاضي، واتساب هيفتح وانت تختار العميل.';
+}
+
+function paintMessage(client, data) {
+    const box = document.getElementById('hc-msg');
+    if (!box) return;
+    const textarea = document.getElementById('hc-msg-text');
+    const phoneInput = document.getElementById('hc-msg-phone');
+    const reset = document.getElementById('hc-msg-reset');
+    const hint = document.getElementById('hc-msg-phone-hint');
+    if (!textarea || !phoneInput || !reset) return;
+
+    if (state.msg.clientId !== client.id) {
+        const found = findPhone(client, state.phones, state.contacts);
+        state.msg = { clientId: client.id, edited: false, phone: found.phone, from: found.from, generated: '', payload: null };
+    }
+
+    const payload = Object.assign({}, data, { client, template: state.template });
+    state.msg.payload = payload;
+    state.msg.generated = buildMessage(payload);
+    if (!state.msg.edited) textarea.value = state.msg.generated;
+    reset.hidden = !state.msg.edited;
+    autosizeTextarea(textarea);
+
+    const note = document.getElementById('hc-msg-note');
+    if (note) {
+        note.textContent =
+            data.methodAmount === null || data.methodAmount === undefined
+                ? 'لسه مفيش أرقام مطالبة متسجلة للعميل ده، فالرسالة فيها الشرائح بس. اكتب مبلغ الطريقة في الحاسبة فوق عشان الأرقام تدخل الرسالة.'
+                : 'واتساب بيفتح والرسالة مكتوبة جاهزة، وانت اللي بتدوس إرسال. مفيش حاجة بتتبعت لوحدها.';
+    }
+
+    if (document.activeElement !== phoneInput) phoneInput.value = state.msg.phone;
+    if (hint) hint.textContent = phoneSourceText(state.msg.from, state.msg.phone);
+}
+
+function savePhone(client, value) {
+    const key = clientKey(client);
+    if (!key) return;
+    const next = Object.assign({}, state.phones);
+    const clean = String(value || '').trim();
+    if (clean) next[key] = clean;
+    else delete next[key];
+    state.phones = next;
+    save(KEYS.msgPhones, state.phones);
+}
+
+function bindMessage(client) {
+    const textarea = document.getElementById('hc-msg-text');
+    const phoneInput = document.getElementById('hc-msg-phone');
+    const reset = document.getElementById('hc-msg-reset');
+    if (!textarea || !phoneInput || !reset) return;
+
+    textarea.addEventListener('input', () => {
+        state.msg.edited = textarea.value !== state.msg.generated;
+        reset.hidden = !state.msg.edited;
+        autosizeTextarea(textarea);
+    });
+
+    phoneInput.addEventListener('input', () => {
+        state.msg.phone = phoneInput.value;
+        state.msg.from = phoneInput.value.trim() ? 'saved' : 'none';
+        savePhone(client, phoneInput.value);
+        const hint = document.getElementById('hc-msg-phone-hint');
+        if (hint) hint.textContent = phoneSourceText(state.msg.from, state.msg.phone);
+    });
+
+    document.getElementById('hc-msg-wa').addEventListener('click', () => {
+        window.open(waLink(state.msg.phone, textarea.value), '_blank', 'noopener');
+        flash('ok', '<div>واتساب فتح بالرسالة جاهزة</div><div class="hc-banner-sub">دوس إرسال جوه واتساب عشان الرسالة تتبعت.</div>');
+    });
+
+    document.getElementById('hc-msg-img').addEventListener('click', () => {
+        sendMessageImage(client, textarea.value);
+    });
+
+    document.getElementById('hc-msg-copy').addEventListener('click', () => {
+        copyText(textarea.value);
+    });
+
+    reset.addEventListener('click', () => {
+        state.msg.edited = false;
+        textarea.value = state.msg.generated;
+        reset.hidden = true;
+        autosizeTextarea(textarea);
+    });
+}
+
+function wrapCanvasText(ctx, text, maxWidth) {
+    return String(text)
+        .split('\n')
+        .reduce((all, part) => all.concat(wrapCanvasLine(ctx, part, maxWidth)), []);
+}
+
+function wrapCanvasLine(ctx, text, maxWidth) {
+    const words = String(text).split(' ');
+    const lines = [];
+    let line = '';
+    words.forEach((word) => {
+        const next = line ? `${line} ${word}` : word;
+        if (line && ctx.measureText(next).width > maxWidth) {
+            lines.push(line);
+            line = word;
+        } else {
+            line = next;
+        }
+    });
+    if (line) lines.push(line);
+    return lines;
+}
+
+function messageImageBlob(payload) {
+    return new Promise((resolve, reject) => {
+        try {
+            const W = 1080;
+            const PAD = 64;
+            const INNER = W - PAD * 2;
+            const BODY = '32px "Segoe UI", "Noto Naskh Arabic", Tahoma, sans-serif';
+            const NAME = 'bold 46px "Segoe UI", "Noto Naskh Arabic", Tahoma, sans-serif';
+            const TITLE = '28px "Segoe UI", "Noto Naskh Arabic", Tahoma, sans-serif';
+            const META = '26px "Segoe UI", "Noto Naskh Arabic", Tahoma, sans-serif';
+            const LINE_H = 52;
+            const GAP = 16;
+
+            const client = payload.client || {};
+            const name = String(client.name || '').trim() || 'الصيدلية';
+            const meta = [client.code ? `كود ${client.code}` : '', formatDate(todayISO())].filter(Boolean).join(' · ');
+
+            const measure = document.createElement('canvas').getContext('2d');
+            measure.font = BODY;
+            const entries = cardLines(payload).map((line) => wrapCanvasText(measure, line, INNER));
+            const bodyLines = entries.reduce((sum, entry) => sum + entry.length, 0);
+            const bodyH = bodyLines * LINE_H + Math.max(0, entries.length - 1) * GAP;
+            const topH = 30 + 40 + 66 + 40;
+            const H = 56 + topH + 26 + bodyH + 34 + 46 + 56;
+
+            const scale = 2;
+            const canvas = document.createElement('canvas');
+            canvas.width = W * scale;
+            canvas.height = Math.round(H * scale);
+            const ctx = canvas.getContext('2d');
+            ctx.scale(scale, scale);
+            ctx.direction = 'rtl';
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'alphabetic';
+
+            ctx.fillStyle = '#f7f4ee';
+            ctx.fillRect(0, 0, W, H);
+
+            const radius = 28;
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.moveTo(16 + radius, 16);
+            ctx.lineTo(W - 16 - radius, 16);
+            ctx.quadraticCurveTo(W - 16, 16, W - 16, 16 + radius);
+            ctx.lineTo(W - 16, H - 16 - radius);
+            ctx.quadraticCurveTo(W - 16, H - 16, W - 16 - radius, H - 16);
+            ctx.lineTo(16 + radius, H - 16);
+            ctx.quadraticCurveTo(16, H - 16, 16, H - 16 - radius);
+            ctx.lineTo(16, 16 + radius);
+            ctx.quadraticCurveTo(16, 16, 16 + radius, 16);
+            ctx.closePath();
+            ctx.fill();
+
+            ctx.fillStyle = '#0f6b5f';
+            ctx.fillRect(W - PAD - 96, 46, 96, 8);
+
+            let y = 56 + 34;
+            ctx.font = TITLE;
+            ctx.fillStyle = '#6e6459';
+            ctx.fillText('حاسبة المطالبات', W - PAD, y);
+
+            y += 66;
+            ctx.font = NAME;
+            ctx.fillStyle = '#2b2521';
+            ctx.fillText(name, W - PAD, y);
+
+            y += 40;
+            ctx.font = META;
+            ctx.fillStyle = '#6e6459';
+            ctx.fillText(meta, W - PAD, y);
+
+            y += 26;
+            ctx.strokeStyle = '#e6dfd4';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(PAD, y);
+            ctx.lineTo(W - PAD, y);
+            ctx.stroke();
+
+            y += 34;
+            ctx.font = BODY;
+            ctx.fillStyle = '#2b2521';
+            entries.forEach((entry) => {
+                entry.forEach((line) => {
+                    ctx.fillText(line, W - PAD, y);
+                    y += LINE_H;
+                });
+                y += GAP;
+            });
+
+            y += 14;
+            ctx.font = META;
+            ctx.fillStyle = '#6e6459';
+            ctx.fillText('مع جزيل الشكر', W - PAD, y);
+
+            canvas.toBlob((blob) => {
+                if (blob) resolve(blob);
+                else reject(new Error('png'));
+            }, 'image/png');
+        } catch (error) {
+            reject(error);
+        }
+    });
+}
+
+function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+async function copyText(text) {
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+        } else {
+            const area = document.createElement('textarea');
+            area.value = text;
+            area.setAttribute('readonly', '');
+            area.style.position = 'fixed';
+            area.style.opacity = '0';
+            document.body.appendChild(area);
+            area.select();
+            document.execCommand('copy');
+            area.remove();
+        }
+        flash('ok', '<div>اتنسخت الرسالة</div><div class="hc-banner-sub">الصقها في واتساب أو أي مكان.</div>');
+        return true;
+    } catch (error) {
+        flash('err', '<div>مش قادر أنسخ لوحدي</div><div class="hc-banner-sub">حدد النص من الخانة وانسخه بإيدك.</div>');
+        return false;
+    }
+}
+
+async function sendMessageImage(client, text) {
+    try {
+        const blob = await messageImageBlob(state.msg.payload || { client });
+        const filename = `message-${client.code || client.id || 'client'}.png`;
+        const file = new File([blob], filename, { type: 'image/png' });
+        if (navigator.canShare && navigator.share && navigator.canShare({ files: [file] })) {
+            await navigator.share({ files: [file], text });
+            flash('ok', '<div>الصورة جاهزة في قائمة المشاركة</div><div class="hc-banner-sub">اختار واتساب وابعت الصورة.</div>');
+            return;
+        }
+        downloadBlob(blob, filename);
+        await copyText(text);
+        flash('ok', '<div>اتنزلت صورة الرسالة على الجهاز</div><div class="hc-banner-sub">ارفقها من معرض الصور في واتساب. النص كمان اتنسخ.</div>');
+    } catch (error) {
+        flash('err', '<div>مش قادر أجهز الصورة</div><div class="hc-banner-sub">جرّب «نسخ الرسالة» وابعت النص.</div>');
+    }
+}
+
+function currentEntry(result) {
+    return {
+        methodAmount: state.calc.methodAmount,
+        local: state.calc.local,
+        claim: state.calc.claim,
+        method: state.calc.method,
+        date: state.calc.date,
+        due: result ? result.dueRounded : null,
+    };
+}
+
+
+
+function scheduleSave() {
+    if (state.saveTimer) clearTimeout(state.saveTimer);
+    state.saveTimer = setTimeout(flushEntry, 600);
+}
+
+function flushEntry() {
+    if (state.saveTimer) {
+        clearTimeout(state.saveTimer);
+        state.saveTimer = null;
+    }
+    const client = currentClient();
+    if (!client || !state.unlocked) return;
+    const result = compute(
+        {
+            methodAmount: parseNum(state.calc.methodAmount),
+            local: parseNum(state.calc.local),
+            claim: parseNum(state.calc.claim),
+            otherNet: othersNetFor(client, state.clients, state.claims, state.cycle),
+        },
+        client,
+        state.clients
+    );
+    const values = currentEntry(result);
+    const blank = !String(values.methodAmount).trim() && !String(values.local).trim() && !String(values.claim).trim();
+    const list = claimsFor(client.id).slice();
+    if (!state.calc.claimId) {
+        if (blank) return;
+        const created = Object.assign({ id: `claim-${Date.now()}`, cycle: state.cycle, payments: [] }, values);
+        list.push(created);
+        state.calc.claimId = created.id;
+        setClaims(client.id, list);
+        refreshClaimPicker(client);
+        return;
+    }
+    const index = list.findIndex((claim) => claim.id === state.calc.claimId);
+    if (index < 0) {
+        if (blank) return;
+        const created = Object.assign({ id: state.calc.claimId, cycle: state.cycle, payments: [] }, values);
+        list.push(created);
+        setClaims(client.id, list);
+        return;
+    }
+    const nextClaim = Object.assign({}, list[index], values);
+    if (JSON.stringify(list[index]) === JSON.stringify(nextClaim)) return;
+    list[index] = nextClaim;
+    setClaims(client.id, list);
+}
+
+/* ---------- مسحوبات العميل ---------- */
+
+function withdrawalsFor(id) {
+    return entriesFor(state.withdrawals, id);
+}
+
+function setWithdrawals(id, list) {
+    const next = Object.assign({}, state.withdrawals);
+    if (Array.isArray(list) && list.length) next[id] = list;
+    else delete next[id];
+    state.withdrawals = next;
+    save(KEYS.withdrawals, state.withdrawals);
+}
+
+function wdClient() {
+    return state.clients.find((c) => c.id === state.wd.clientId) || null;
+}
+
+function chooseWdClient(id) {
+    state.wd.clientId = id;
+    state.wd.filter = '';
+    state.wd.amount = '';
+    state.wd.total = '';
+    state.wd.setOpen = false;
+    save(KEYS.wd, { last: id });
+    renderWithdrawals();
+}
+
+function tierRowsHtml(tiers, hitValue) {
+    return tiers
+        .map((tier, index) => {
+            const hit = hitValue !== null && tier.v === hitValue;
+            return `<li${hit ? ' class="hc-target-hit"' : ''}><span class="hc-target-label">هدف ${index + 1}</span><bdi>${fmt(tier.v)}</bdi><bdi>${pctText(tier.p)}</bdi></li>`;
+        })
+        .join('');
+}
+
+function renderWithdrawals() {
+    const main = document.getElementById('hc-main');
+    if (!state.clients.length) {
+        main.innerHTML = `
+            <section class="hc-group">
+                <h2 class="hc-group-title">مسحوبات العميل</h2>
+                <p class="hc-hint">الشاشة دي بتحسب للعميل إجمالي مسحوباته، والشريحة اللي وصلها، ونسبة الديل، وحقّق الديل ولا لأ. لازم يكون فيه عميل مسجل الأول.</p>
+                <button type="button" class="hc-btn hc-btn-primary" id="hc-wd-add-client">ضيف أول عميل</button>
+                <label class="hc-btn hc-btn-ghost hc-file">
+                    استيراد ملف العملاء
+                    <input type="file" id="hc-wd-import" />
+                </label>
+            </section>`;
+        document.getElementById('hc-wd-add-client').addEventListener('click', () => {
+            state.editing = 'new';
+            state.tab = 'clients';
+            renderTab();
+        });
+        document.getElementById('hc-wd-import').addEventListener('change', async (event) => {
+            const input = event.target;
+            const file = input.files && input.files[0];
+            if (!file) return;
+            const result = await importClientsFile(file);
+            input.value = '';
+            if (result.error) {
+                flash('err', `<div>مفيش استيراد</div><div class="hc-banner-sub">${esc(result.error)}</div>`);
+                return;
+            }
+            renderWithdrawals();
+            flash('ok', `<div>تم استيراد ${result.total} عميل من الملف</div><div class="hc-banner-sub">اختار العميل من القايمة.</div>`);
+        });
+        return;
+    }
+
+    const client = wdClient();
+
+    if (!client) {
+        const needle = state.wd.filter.trim().toLowerCase();
+        const shown = state.clients.filter((c) => {
+            if (!needle) return true;
+            return c.name.toLowerCase().includes(needle) || String(c.code).includes(needle);
+        });
+        main.innerHTML = `
+            <section class="hc-group">
+                <h2 class="hc-group-title">مسحوبات العميل</h2>
+                <p class="hc-hint">اختار العميل، وبعدها سجّل مسحوباته — الشاشة تحسب الشريحة اللي وصلها ونسبة الديل ومبلغه، وحقّق الديل ولا لأ.</p>
+                ${field('دور على عميل', 'hc-wd-filter', state.wd.filter)}
+                <p class="hc-count">${shown.length} من ${state.clients.length} عميل</p>
+                <div class="hc-pick-list">
+                    ${shown.map((c) => {
+                        const total = totalFor(withdrawalsFor(c.id));
+                        return `<button type="button" class="hc-pick" data-wd-pick="${esc(c.id)}">
+                            <span class="hc-pick-name">${esc(c.name)}</span>
+                            <span class="hc-pick-meta">${total > 0 ? `مسحوبات <bdi>${fmt(total)}</bdi>` : (c.code ? `كود ${esc(c.code)}` : 'من غير كود')}</span>
+                        </button>`;
+                    }).join('')}
+                </div>
+            </section>`;
+
+        const filterInput = document.getElementById('hc-wd-filter');
+        filterInput.addEventListener('input', (event) => {
+            state.wd.filter = event.target.value;
+            const pos = event.target.selectionStart;
+            renderWithdrawals();
+            const next = document.getElementById('hc-wd-filter');
+            next.focus();
+            next.setSelectionRange(pos, pos);
+        });
+        main.querySelectorAll('[data-wd-pick]').forEach((button) => {
+            button.addEventListener('click', () => chooseWdClient(button.dataset.wdPick));
+        });
+        return;
+    }
+
+    const entries = withdrawalsFor(client.id);
+    const result = dealFor(client, state.clients, state.withdrawals);
+    const lastDate = lastDateFor(entries);
+    const tierHit = result.tierValue;
+
+    main.innerHTML = `
+        <section class="hc-group">
+            <div class="hc-form-head">
+                <h2 class="hc-group-title">مسحوبات العميل</h2>
+                <button type="button" class="hc-link" id="hc-wd-change">تغيير العميل</button>
+            </div>
+            <p class="hc-wd-name">${esc(client.name)}${client.code ? ` · كود ${esc(client.code)}` : ''}${client.merge.trim() ? ` · ضم ${esc(client.merge)}` : ''}</p>
+            ${result.tiers.length
+                ? `<ul class="hc-targets">${tierRowsHtml(result.tiers, tierHit)}</ul>`
+                : '<p class="hc-note hc-note-warn">مفيش شرايح مسجلة للعميل ده، فالديل هيطلع صفر. اكتب الشرايح من تبويب العملاء.</p>'}
+            <button type="button" class="hc-link" id="hc-wd-edit">عدّل الشرايح من تبويب العملاء</button>
+        </section>
+
+        <section class="hc-group">
+            <h2 class="hc-group-title">تسجيل المسحوبات</h2>
+            <div class="hc-wd-total">
+                <span class="hc-wd-total-label">إجمالي المسحوبات</span>
+                <span class="hc-wd-total-value"><bdi>${fmt(result.own)}</bdi></span>
+            </div>
+            <p class="hc-hint">${entries.length
+                ? `آخر تحديث ${formatDate(lastDate)} · ${entries.length === 1 ? 'تسجيل واحد' : `${entries.length} تسجيل`}`
+                : 'مفيش مسحوبات مسجلة للعميل ده لسه.'}</p>
+            <div class="hc-pair">
+                ${field('المسحوب الجديد', 'hc-wd-amount', state.wd.amount, { inputmode: 'decimal', ltr: true })}
+                <label class="hc-field" for="hc-wd-date">
+                    <span class="hc-label">تاريخ المسحوب</span>
+                    <input id="hc-wd-date" type="date" class="hc-input hc-ltr" value="${esc(state.wd.date)}" />
+                </label>
+            </div>
+            <button type="button" class="hc-btn hc-btn-primary" id="hc-wd-add">ضيف المسحوب</button>
+            <button type="button" class="hc-btn hc-btn-ghost" id="hc-wd-set-toggle">اكتب الإجمالي بإيدك</button>
+            <div id="hc-wd-set-box"></div>
+            <ul class="hc-payments">
+                ${entries.slice().reverse().map((entry) => {
+                    const amount = parseNum(entry.amount) || 0;
+                    return `<li>
+                        <span>${esc(formatDate(entry.date))}</span>
+                        <bdi${amount < 0 ? ' class="hc-wd-minus"' : ''}>${fmt(amount)}</bdi>
+                        ${entry.note ? `<span class="hc-wd-note">${esc(entry.note)}</span>` : ''}
+                        <button type="button" class="hc-link" data-del-wd="${esc(entry.id)}">امسح</button>
+                    </li>`;
+                }).join('')}
+            </ul>
+        </section>
+
+        <section class="hc-group">
+            <h2 class="hc-group-title">النتيجة</h2>
+            <dl class="hc-result">
+                <div class="hc-row"><dt>مسحوبات العميل النهائية</dt><dd><bdi>${fmt(result.own)}</bdi></dd></div>
+                <div class="hc-row"><dt>الشريحة المحققة</dt><dd>${result.rate === null
+                    ? 'أقل من أول شريحة'
+                    : `<bdi>${fmt(result.tierValue)}</bdi> بنسبة <bdi>${pctText(result.rate)}</bdi>`}</dd></div>
+                <div class="hc-row"><dt>نسبة الديل</dt><dd>${result.rate === null ? 'صفر' : pctText(result.rate)}</dd></div>
+                <div class="hc-row hc-row-total"><dt>مبلغ الديل</dt><dd><bdi>${fmt(result.deal)}</bdi></dd></div>
+            </dl>
+            <p class="hc-wd-status ${result.achieved ? 'hc-wd-ok' : 'hc-wd-no'}">
+                <span class="hc-wd-status-main">${result.achieved ? 'الديل محقق' : 'الديل مش محقق لسه'}</span>
+                <span class="hc-wd-status-sub">${result.achieved
+                    ? `نسبة ${pctText(result.rate)} على مسحوبات ${fmt(result.own)}`
+                    : result.tiers.length
+                        ? `أول شريحة عند ${fmt(result.tiers[0].v)} بنسبة ${pctText(result.tiers[0].p)}`
+                        : 'مفيش شرايح مسجلة'}</span>
+            </p>
+            ${result.tiers.length === 0
+                ? ''
+                : result.nextValue !== null
+                    ? `<p class="hc-hint">باقي <bdi>${fmt(result.remaining)}</bdi> للشريحة الجاية (<bdi>${pctText(result.nextPct)}</bdi> عند <bdi>${fmt(result.nextValue)}</bdi>)</p>`
+                    : result.atTop
+                        ? '<p class="hc-hint">وصل لآخر شريحة، مفيش شريحة أعلى منها.</p>'
+                        : ''}
+            <p class="hc-hint">مبلغ الديل = نسبة الشريحة × مسحوبات العميل.</p>
+            ${result.others > 0
+                ? `<p class="hc-hint">فيه حسابات ضم بتتحسب معاه في الشريحة: مجموع مسحوباتهم <bdi>${fmt(result.others)}</bdi>، والمجموع اللي الشريحة بتتحسب عليه <bdi>${fmt(result.groupTotal)}</bdi>.</p>`
+                : ''}
+        </section>`;
+
+    document.getElementById('hc-wd-change').addEventListener('click', () => {
+        state.wd.clientId = null;
+        state.wd.filter = '';
+        renderWithdrawals();
+    });
+    document.getElementById('hc-wd-edit').addEventListener('click', () => {
+        state.editing = client.id;
+        state.tab = 'clients';
+        renderTab();
+    });
+
+    document.getElementById('hc-wd-amount').addEventListener('input', (event) => {
+        state.wd.amount = event.target.value;
+    });
+    document.getElementById('hc-wd-date').addEventListener('change', (event) => {
+        state.wd.date = event.target.value;
+    });
+
+    document.getElementById('hc-wd-add').addEventListener('click', () => {
+        const amount = parseNum(state.wd.amount);
+        if (amount === null || amount <= 0) {
+            flash('err', '<div>اكتب مبلغ المسحوب الأول</div><div class="hc-banner-sub">المبلغ لازم يكون رقم أكبر من صفر.</div>');
+            return;
+        }
+        const date = state.wd.date || todayISO();
+        const list = withdrawalsFor(client.id).slice();
+        list.push({ id: `wd-${Date.now()}`, date, amount: String(amount) });
+        setWithdrawals(client.id, list);
+        state.wd.amount = '';
+        renderWithdrawals();
+        flash('ok', `<div>اتسجل مسحوب <bdi>${fmt(amount)}</bdi> بتاريخ ${formatDate(date)}</div><div class="hc-banner-sub">إجمالي مسحوبات ${esc(client.name)} بقى <bdi>${fmt(totalFor(withdrawalsFor(client.id)))}</bdi></div>`);
+    });
+
+    document.getElementById('hc-wd-set-toggle').addEventListener('click', () => {
+        state.wd.setOpen = !state.wd.setOpen;
+        state.wd.total = state.wd.setOpen ? String(totalFor(withdrawalsFor(client.id))) : '';
+        renderWithdrawals();
+        const box = document.getElementById('hc-wd-total-input');
+        if (box) {
+            box.focus();
+            box.select();
+        }
+    });
+
+    if (state.wd.setOpen) {
+        document.getElementById('hc-wd-set-box').innerHTML = `
+            ${field('الإجمالي اللي انت عارفه', 'hc-wd-total-input', state.wd.total, { inputmode: 'decimal', ltr: true })}
+            <button type="button" class="hc-btn hc-btn-primary" id="hc-wd-total-save">احفظ الإجمالي</button>
+            <p class="hc-hint">لو الرقم مختلف عن المسجل، التطبيق بيسجل سطر «تعديل» بالفرق، والإجمالي يبقى زي ما كتبته.</p>`;
+        document.getElementById('hc-wd-total-input').addEventListener('input', (event) => {
+            state.wd.total = event.target.value;
+        });
+        document.getElementById('hc-wd-total-save').addEventListener('click', () => {
+            const target = parseNum(state.wd.total);
+            if (target === null || target < 0) {
+                flash('err', '<div>الإجمالي مش رقم صحيح</div>');
+                return;
+            }
+            const current = totalFor(withdrawalsFor(client.id));
+            const diff = target - current;
+            if (Math.abs(diff) < 0.0001) {
+                state.wd.setOpen = false;
+                state.wd.total = '';
+                renderWithdrawals();
+                return;
+            }
+            const list = withdrawalsFor(client.id).slice();
+            list.push({ id: `wd-${Date.now()}`, date: todayISO(), amount: String(diff), note: 'تعديل' });
+            setWithdrawals(client.id, list);
+            state.wd.setOpen = false;
+            state.wd.total = '';
+            renderWithdrawals();
+            flash('ok', `<div>الإجمالي بقى <bdi>${fmt(target)}</bdi></div><div class="hc-banner-sub">اتسجل سطر تعديل بالفرق <bdi>${fmt(diff)}</bdi>.</div>`);
+        });
+    }
+
+    main.querySelectorAll('[data-del-wd]').forEach((button) => {
+        button.addEventListener('click', () => {
+            const list = withdrawalsFor(client.id).slice();
+            const found = list.find((entry) => entry.id === button.dataset.delWd);
+            setWithdrawals(client.id, list.filter((entry) => entry.id !== button.dataset.delWd));
+            renderWithdrawals();
+            flash('ok', `<div>اتشال تسجيل مسحوب <bdi>${fmt(found ? parseNum(found.amount) || 0 : 0)}</bdi></div><div class="hc-banner-sub">إجمالي مسحوبات ${esc(client.name)} بقى <bdi>${fmt(totalFor(withdrawalsFor(client.id)))}</bdi></div>`);
+        });
+    });
+}
+
+/* ---------- العملاء ---------- */
+
+function methodLabel(key) {
+    const found = METHODS.find((m) => m.key === key);
+    return found ? found.label : null;
+}
+
+function renderClients() {
+    const main = document.getElementById('hc-main');
+    const needle = state.filter.trim().toLowerCase();
+    const shown = state.clients.filter((c) => {
+        if (!needle) return true;
+        return c.name.toLowerCase().includes(needle) || String(c.code).includes(needle);
+    });
+
+    main.innerHTML = `
+        <section class="hc-group">
+            <h2 class="hc-group-title">العملاء</h2>
+            <p class="hc-hint">كود الضم: اكتب نفس الرقم في كل حسابات العميل الواحد، والأهداف بتتحسب على مجموع صافيها.</p>
+            ${state.clients.length === 0 ? '<p class="hc-note">مفيش عملاء على الجهاز. اضغط «ضيف عميل» واكتب بياناته وشرايحه، أو استورد ملف العملاء من الإعدادات.</p>' : ''}
+            <button type="button" class="hc-btn hc-btn-primary" id="hc-add-client">ضيف عميل</button>
+            ${state.clients.length ? field('دور على عميل', 'hc-filter', state.filter) : ''}
+            <p class="hc-count">${shown.length} من ${state.clients.length} عميل</p>
+            <div class="hc-list">
+                ${shown.map((c) => {
+                    const stats = claimStats(claimsFor(c.id));
+                    let stateText = 'مفيش مطالبات';
+                    let done = false;
+                    if (stats.count) {
+                        if (stats.open <= 0) {
+                            stateText = 'مسدد بالكامل';
+                            done = true;
+                        } else {
+                            stateText = `${claimsLabel(stats.count)} · متبقي ${fmt(stats.open)}`;
+                        }
+                    }
+                    return `<div class="hc-client">
+                        <button type="button" class="hc-client-head" data-edit="${esc(c.id)}">
+                            <span class="hc-client-name">${esc(c.name)}</span>
+                            <span class="hc-client-meta">${c.code ? `كود ${esc(c.code)}` : 'من غير كود'}${c.merge.trim() ? ` · ضم ${esc(c.merge)}` : ''}</span>
+                            <span class="hc-client-state${done ? ' hc-client-state-done' : ''}">${esc(stateText)}</span>
+                            <span class="hc-client-chips">
+                                ${c.t.map((t, i) => {
+                                    const value = parseNum(t.v);
+                                    const percent = parseNum(t.p);
+                                    const label = `هدف ${i + 1}`;
+                                    if (value === null && percent === null) return `<span class="hc-chip">${label} —</span>`;
+                                    return `<span class="hc-chip">${label} <bdi>${value === null ? '—' : fmt(value)}</bdi> · <bdi>${percent === null ? '—' : `${percent}%`}</bdi></span>`;
+                                }).join('')}
+                            </span>
+                        </button>
+                    </div>`;
+                }).join('')}
+            </div>
+        </section>`;
+
+    const filterInput = document.getElementById('hc-filter');
+    if (filterInput) {
+        filterInput.addEventListener('input', (event) => {
+            state.filter = event.target.value;
+            const pos = event.target.selectionStart;
+            renderClients();
+            const next = document.getElementById('hc-filter');
+            next.focus();
+            next.setSelectionRange(pos, pos);
+        });
+    }
+
+    main.querySelectorAll('[data-edit]').forEach((button) => {
+        button.addEventListener('click', () => {
+            state.editing = button.dataset.edit;
+            renderClientForm();
+        });
+    });
+
+    document.getElementById('hc-add-client').addEventListener('click', () => {
+        state.editing = 'new';
+        renderClientForm();
+    });
+}
+
+function renderClientForm() {
+    const main = document.getElementById('hc-main');
+    const isNew = state.editing === 'new';
+    const client = isNew ? null : state.clients.find((c) => c.id === state.editing);
+    if (!isNew && !client) {
+        state.editing = null;
+        return renderClients();
+    }
+    const draft = client
+        ? { name: client.name, code: client.code, merge: client.merge, methodKey: client.methodKey, t: client.t.map((x) => ({ v: x.v, p: x.p })) }
+        : { name: '', code: '', merge: '', methodKey: null, t: [{ v: '', p: '' }, { v: '', p: '' }, { v: '', p: '' }] };
+
+    main.innerHTML = `
+        <section class="hc-group">
+            <div class="hc-form-head">
+                <h2 class="hc-group-title">${isNew ? 'عميل جديد' : 'تعديل العميل'}</h2>
+                <button type="button" class="hc-link" id="hc-form-back">رجوع</button>
+            </div>
+            <div id="hc-form-error"></div>
+            <label class="hc-field" for="f-name">
+                <span class="hc-label">الاسم</span>
+                <input id="f-name" class="hc-input" value="${esc(draft.name)}" autocomplete="off" />
+            </label>
+            <div class="hc-pair">
+                <label class="hc-field" for="f-code">
+                    <span class="hc-label">الكود</span>
+                    <input id="f-code" class="hc-input hc-ltr" dir="ltr" inputmode="numeric" value="${esc(draft.code)}" autocomplete="off" />
+                </label>
+                <label class="hc-field" for="f-merge">
+                    <span class="hc-label">كود الضم</span>
+                    <input id="f-merge" class="hc-input hc-ltr" dir="ltr" value="${esc(draft.merge)}" autocomplete="off" />
+                </label>
+            </div>
+            <label class="hc-field" for="f-method">
+                <span class="hc-label">طريقة السداد في مطالبته</span>
+                <select id="f-method" class="hc-input hc-select">
+                    <option value="">من غير تحديد</option>
+                    ${METHODS.map((m) => `<option value="${m.key}"${draft.methodKey === m.key ? ' selected' : ''}>${m.label}</option>`).join('')}
+                </select>
+            </label>
+            <p class="hc-label hc-label-spaced">شرايح الديل</p>
+            <p class="hc-hint">اكتب مبلغ الشريحة ونسبتها. سيب أي شريحة فاضية لو مش موجودة، وتقدر ترجع تكمّلها بعدين.</p>
+            ${[0, 1, 2].map((index) => `<div class="hc-tier">
+                <div class="hc-pair">
+                    <label class="hc-field" for="f-v${index}">
+                        <span class="hc-label">هدف ${index + 1} (المبلغ)</span>
+                        <input id="f-v${index}" class="hc-input hc-ltr" dir="ltr" inputmode="decimal" value="${esc(draft.t[index].v)}" autocomplete="off" />
+                    </label>
+                    <label class="hc-field" for="f-p${index}">
+                        <span class="hc-label">نسبة ${index + 1} %</span>
+                        <input id="f-p${index}" class="hc-input hc-ltr" dir="ltr" inputmode="decimal" value="${esc(draft.t[index].p)}" autocomplete="off" />
+                    </label>
+                </div>
+                <button type="button" class="hc-link" data-clear-tier="${index}">امسح الشريحة</button>
+            </div>`).join('')}
+            <button type="button" class="hc-btn hc-btn-primary" id="hc-form-save">${isNew ? 'ضيف العميل' : 'احفظ التعديل'}</button>
+            ${isNew ? '' : claimsSectionHtml(client)}
+            ${isNew ? '' : `<div class="hc-danger">
+                <p class="hc-label hc-label-spaced">حذف العميل</p>
+                <p class="hc-hint">بيشيل العميل من على الجهاز هو ومطالباته المسجلة. باقي العملاء وأرقامهم مش بيتأثروا.</p>
+                <button type="button" class="hc-btn hc-btn-danger" id="hc-form-delete">حذف العميل</button>
+                <div id="hc-delete-confirm"></div>
+            </div>`}
+        </section>`;
+
+    main.querySelectorAll('[data-clear-tier]').forEach((button) => {
+        button.addEventListener('click', () => {
+            const index = button.dataset.clearTier;
+            document.getElementById(`f-v${index}`).value = '';
+            document.getElementById(`f-p${index}`).value = '';
+        });
+    });
+
+    document.getElementById('hc-form-back').addEventListener('click', () => {
+        state.editing = null;
+        renderTab();
+    });
+
+    document.getElementById('hc-form-save').addEventListener('click', () => {
+        const name = document.getElementById('f-name').value.trim();
+        const error = document.getElementById('hc-form-error');
+        if (!name) {
+            error.innerHTML = '<p class="hc-note hc-note-warn">اكتب اسم العميل الأول.</p>';
+            return;
+        }
+        const code = document.getElementById('f-code').value.trim();
+        const merge = document.getElementById('f-merge').value.trim();
+        const methodKey = document.getElementById('f-method').value || null;
+        const tiers = [0, 1, 2].map((index) => ({
+            v: document.getElementById(`f-v${index}`).value.trim(),
+            p: document.getElementById(`f-p${index}`).value.trim(),
+        }));
+        for (let index = 0; index < 3; index += 1) {
+            if (tiers[index].v && parseNum(tiers[index].v) === null) {
+                error.innerHTML = `<p class="hc-note hc-note-warn">مبلغ هدف ${index + 1} مش رقم صحيح.</p>`;
+                return;
+            }
+            if (tiers[index].p && parseNum(tiers[index].p) === null) {
+                error.innerHTML = `<p class="hc-note hc-note-warn">نسبة هدف ${index + 1} مش رقم صحيح.</p>`;
+                return;
+            }
+        }
+
+        if (isNew) {
+            const id = code || `c-${Date.now()}`;
+            if (state.clients.some((c) => c.id === id)) {
+                error.innerHTML = `<p class="hc-note hc-note-warn">في عميل مسجل بالكود ${esc(id)} بالفعل. افتحه من القائمة وعدّله بدل ما تضيف واحد جديد.</p>`;
+                return;
+            }
+            const wasEmpty = state.clients.length === 0;
+            const created = { id, name, code, merge, cycle: state.cycle, methodText: methodLabel(methodKey), methodKey, t: tiers };
+            state.clients.push(created);
+            save(KEYS.clients, state.clients);
+            updateFact();
+            state.editing = null;
+            state.calc = Object.assign(
+                { clientId: created.id, method: created.methodKey || 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '' },
+                {}
+            );
+            state.tab = wasEmpty ? 'calc' : 'clients';
+            renderTab();
+            return;
+        }
+
+        Object.assign(client, { name, code, merge, methodText: methodLabel(methodKey), methodKey, t: tiers });
+        save(KEYS.clients, state.clients);
+        state.editing = null;
+        if (state.calc.clientId === client.id && client.methodKey) state.calc.method = client.methodKey;
+        renderTab();
+    });
+
+    main.querySelectorAll('[data-open-claim]').forEach((button) => {
+        button.addEventListener('click', () => {
+            const claim = claimById(client.id, button.dataset.openClaim);
+            if (!claim) return;
+            state.calc = Object.assign(
+                { clientId: client.id, claimId: claim.id, amount: '' },
+                {
+                    method: claim.method || client.methodKey || 'cash-before',
+                    date: claim.date || todayISO(),
+                    methodAmount: claim.methodAmount || '',
+                    local: claim.local || '',
+                    claim: claim.claim || '',
+                }
+            );
+            state.editing = null;
+            state.tab = 'calc';
+            renderTab();
+        });
+    });
+
+    const deleteButton = document.getElementById('hc-form-delete');
+    if (deleteButton) {
+        deleteButton.addEventListener('click', () => {
+            const box = document.getElementById('hc-delete-confirm');
+            if (!box) return;
+            if (box.dataset.open === '1') {
+                box.innerHTML = '';
+                box.dataset.open = '0';
+                return;
+            }
+            const list = claimsFor(client.id);
+            const paymentsCount = list.reduce((sum, claim) => sum + (Array.isArray(claim.payments) ? claim.payments.length : 0), 0);
+            const parts = [];
+            if (list.length) parts.push(list.length === 1 ? 'المطالبة المسجلة' : `${list.length} مطالبة مسجلة`);
+            if (paymentsCount) parts.push(`${paymentsCount} دفعة مسجلة`);
+            const what = parts.length ? `هو و${parts.join(' و')}` : 'من على الجهاز (ومفيش مطالبات مسجلة عليه)';
+            box.dataset.open = '1';
+            box.innerHTML = `<div class="hc-confirm">
+                <p class="hc-confirm-title">تأكيد الحذف</p>
+                <p class="hc-confirm-text">هتحذف العميل «${esc(client.name)}»${client.code ? ` (كود ${esc(client.code)})` : ''} ${what}. الحذف مفيش رجوع فيه، وباقي العملاء وشرايحهم وأرقامهم مش هتتأثر.</p>
+                <button type="button" class="hc-btn hc-btn-danger" id="hc-delete-yes">أيوه، امسح العميل</button>
+                <button type="button" class="hc-btn hc-btn-ghost" id="hc-delete-no">لأ، رجوع</button>
+            </div>`;
+            document.getElementById('hc-delete-no').addEventListener('click', () => {
+                box.innerHTML = '';
+                box.dataset.open = '0';
+                document.getElementById('hc-form-delete').focus();
+            });
+            document.getElementById('hc-delete-yes').addEventListener('click', () => deleteClient(client.id));
+            box.scrollIntoView({ block: 'center' });
+        });
+    }
+}
+
+function deleteClient(id) {
+    const client = state.clients.find((c) => c.id === id);
+    if (!client) return;
+    const name = client.name;
+    state.clients = state.clients.filter((c) => c.id !== id);
+    save(KEYS.clients, state.clients);
+    const nextClaims = Object.assign({}, state.claims);
+    delete nextClaims[id];
+    state.claims = nextClaims;
+    save(KEYS.claims, state.claims);
+    const nextWd = Object.assign({}, state.withdrawals);
+    delete nextWd[id];
+    state.withdrawals = nextWd;
+    save(KEYS.withdrawals, state.withdrawals);
+    if (state.wd.clientId === id) state.wd.clientId = null;
+    if (state.calc.clientId === id || !state.clients.some((c) => c.id === state.calc.clientId)) {
+        const next = state.clients[0] || null;
+        state.calc.clientId = next ? next.id : null;
+        state.calc.method = next && next.methodKey ? next.methodKey : state.calc.method;
+        state.calc.claimId = null;
+        state.calc.methodAmount = '';
+        state.calc.local = '';
+        state.calc.claim = '';
+        state.calc.amount = '';
+    }
+    state.editing = null;
+    state.tab = 'clients';
+    updateFact();
+    renderTab();
+    flash('ok', `<div>تم حذف العميل «${esc(name)}»</div><div class="hc-banner-sub">اتشال من على الجهاز هو ومطالباته. باقي العملاء زي ما هم، والعدد الحالي ${state.clients.length} عميل.</div>`);
+}
+
+function claimsSectionHtml(client) {
+    const list = claimsFor(client.id);
+    const stats = claimStats(list);
+    if (!list.length) {
+        return `<div class="hc-claims">
+            <p class="hc-label hc-label-spaced">مطالبات العميل</p>
+            <p class="hc-hint">مفيش مطالبات مسجلة للعميل ده لسه. سجّلها من تبويب الحساب.</p>
+        </div>`;
+    }
+    return `<div class="hc-claims">
+        <p class="hc-label hc-label-spaced">مطالبات العميل (${stats.count})</p>
+        <p class="hc-hint">الإجمالي <bdi>${fmt(stats.total)}</bdi> · المسدد <bdi>${fmt(stats.paid)}</bdi> · المفتوح <bdi>${fmt(stats.open)}</bdi></p>
+        <ul class="hc-claims-list">
+            ${list.map((claim) => {
+                const paid = (Array.isArray(claim.payments) ? claim.payments : []).reduce((sum, p) => sum + (parseNum(p.amount) || 0), 0);
+                const due = claim.due === null || claim.due === undefined ? null : claim.due;
+                return `<li>
+                    <div class="hc-claim-line">
+                        <span class="hc-claim-month">${esc(cycleLabel(claim.cycle))}</span>
+                        <span class="hc-claim-date">${esc(formatDate(claim.date))}</span>
+                    </div>
+                    <div class="hc-claim-nums">
+                        <span>المطلوب سداده <bdi>${due === null ? '—' : fmt(due)}</bdi></span>
+                        <span>المدفوع <bdi>${fmt(paid)}</bdi></span>
+                    </div>
+                    <button type="button" class="hc-link" data-open-claim="${esc(claim.id)}">افتح في الحاسبة</button>
+                </li>`;
+            }).join('')}
+        </ul>
+    </div>`;
+}
+
+/* ---------- استيراد العملاء ---------- */
+
+function cleanTiers(raw) {
+    const tiers = Array.isArray(raw) ? raw.slice(0, 3) : [];
+    while (tiers.length < 3) tiers.push({ v: '', p: '' });
+    return tiers.map((t) => ({
+        v: t && t.v !== undefined && t.v !== null ? String(t.v) : '',
+        p: t && t.p !== undefined && t.p !== null ? String(t.p) : '',
+    }));
+}
+
+function readFileText(file) {
+    if (file && typeof file.text === 'function') {
+        try {
+            return Promise.resolve(file.text()).catch(() => readWithReader(file));
+        } catch (error) {
+            /* نكمل بالقراءة القديمة */
+        }
+    }
+    return readWithReader(file);
+}
+
+function readWithReader(file) {
+    return new Promise((resolve, reject) => {
+        try {
+            const reader = new FileReader();
+            reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+            reader.onerror = () => reject(reader.error || new Error('read'));
+            reader.readAsText(file, 'utf-8');
+        } catch (error) {
+            reject(error);
+        }
+    });
+}
+
+async function importClientsFile(file) {
+    let text;
+    try {
+        text = await readFileText(file);
+    } catch (error) {
+        return { error: 'مش قادر أقرا الملف اللي اخترته. جرّب تختاره من تطبيق «الملفات» على الموبايل، أو ابعت الملف لنفسك على واتساب وافتحه من هناك.' };
+    }
+    text = String(text || '').replace(/^\uFEFF/, '').trim();
+    if (!text) {
+        return { error: 'الملف فاضي. اتأكد إنك بتبعت ملف العملاء نفسه (hc-clients.json) مش ملف تاني.' };
+    }
+    let doc;
+    try {
+        doc = JSON.parse(text);
+    } catch (error) {
+        const looksHtml = /^\s*</.test(text);
+        const hint = looksHtml
+            ? ' الملف اللي وصل شكله صفحة ويب محفوظة، يعني التحميل نزّل صفحة بدل الملف.'
+            : '';
+        return { error: `الملف اللي اخترته مش JSON صالح.${hint} اتأكد إنه ملف hc-clients.json اللي جالك على واتساب (بينتهي بـ .json وحجمه حوالي 15 كيلو)، مش صورة ولا ملف .zip ولا نسخة اتغير اسمها لـ .txt.` };
+    }
+    const list = Array.isArray(doc) ? doc : doc && Array.isArray(doc.clients) ? doc.clients : null;
+    if (!list) return { error: 'الملف مش ملف عملاء للحاسبة.' };
+
+    let added = 0;
+    let updated = 0;
+    let skipped = 0;
+    for (const raw of list) {
+        if (!raw || typeof raw !== 'object') {
+            skipped += 1;
+            continue;
+        }
+        const id = String(raw.id || raw.code || '').trim();
+        const name = String(raw.name || '').trim();
+        if (!id || !name) {
+            skipped += 1;
+            continue;
+        }
+        const phone = String(raw.phone || raw.mobile || raw['موبايل'] || raw['رقم'] || '').trim();
+        const clean = {
+            id,
+            name,
+            code: String(raw.code || '').trim(),
+            merge: String(raw.merge || '').trim(),
+            cycle: state.cycle,
+            methodText: raw.methodText ? String(raw.methodText) : null,
+            methodKey: raw.methodKey ? String(raw.methodKey) : null,
+            t: cleanTiers(raw.t),
+        };
+        if (phone) clean.phone = phone;
+        const existing = state.clients.find((c) => c.id === clean.id);
+        if (existing) {
+            Object.assign(existing, clean);
+            updated += 1;
+        } else {
+            state.clients.push(clean);
+            added += 1;
+        }
+    }
+    save(KEYS.clients, state.clients);
+    updateFact();
+    if (!state.calc.clientId && state.clients[0]) {
+        state.calc.clientId = state.clients[0].id;
+        state.calc = Object.assign(state.calc, entryFor(state.clients[0]));
+    }
+    return { added, updated, skipped, total: state.clients.length };
+}
+
+/* ---------- أرقام موبايل العملاء ---------- */
+
+function parseContacts(text) {
+    const clean = String(text || '').replace(/^\uFEFF/, '').trim();
+    if (!clean) return { error: 'الملف فاضي.' };
+    const pick = (row) => ({
+        name: String(row.name || row['الاسم'] || row.client || row['العميل'] || '').trim(),
+        code: String(row.code || row['الكود'] || row['كود'] || '').trim(),
+        phone: String(row.phone || row.mobile || row.tel || row['موبايل'] || row['الموبايل'] || row['رقم'] || row['التليفون'] || '').trim(),
+    });
+
+    if (/^[[{]/.test(clean)) {
+        let doc;
+        try {
+            doc = JSON.parse(clean);
+        } catch (error) {
+            return { error: 'الملف JSON مش مظبوط. اتأكد إنه ملف أرقام العملاء نفسه.' };
+        }
+        const list = Array.isArray(doc) ? doc : doc && (doc.contacts || doc.clients || doc.phones);
+        if (!Array.isArray(list)) return { error: 'الملف مش ملف أرقام عملاء.' };
+        return { rows: list.map(pick).filter((row) => row.phone) };
+    }
+
+    const rows = [];
+    clean.split(/\r?\n/).forEach((line) => {
+        if (!line.trim()) return;
+        const cells = line.split(/[,;\t]/).map((cell) => cell.trim()).filter(Boolean);
+        if (!cells.length) return;
+        let phone = '';
+        let code = '';
+        const rest = [];
+        cells.forEach((cell) => {
+            const digits = cell.replace(/[^\d]/g, '');
+            if (!phone && digits.length >= 8) {
+                phone = cell;
+                return;
+            }
+            if (!code && digits.length >= 1 && digits.length <= 6 && digits === cell.replace(/\s/g, '')) {
+                code = digits;
+                return;
+            }
+            rest.push(cell);
+        });
+        if (phone) rows.push({ name: rest.join(' ').trim(), code, phone });
+    });
+    return { rows };
+}
+
+async function importPhonesFile(file) {
+    let text;
+    try {
+        text = await readFileText(file);
+    } catch (error) {
+        return { error: 'مش قادر أقرا الملف اللي اخترته.' };
+    }
+    const parsed = parseContacts(text);
+    if (parsed.error) return parsed;
+    if (!parsed.rows.length) return { error: 'مفيش أرقام في الملف. لازم يكون فيه رقم موبايل لكل عميل.' };
+
+    const next = state.contacts.slice();
+    let added = 0;
+    let updated = 0;
+    parsed.rows.forEach((row) => {
+        const phone = normPhone(row.phone);
+        if (!phone) return;
+        const entry = { name: row.name, code: row.code, phone };
+        const index = next.findIndex((current) => (entry.code && String(current.code || '') === entry.code) || (normName(current.name) && normName(current.name) === normName(entry.name)));
+        if (index >= 0) {
+            next[index] = Object.assign({}, next[index], entry);
+            updated += 1;
+        } else {
+            next.push(entry);
+            added += 1;
+        }
+    });
+    state.contacts = next;
+    save(KEYS.msgContacts, state.contacts);
+    return { total: added + updated, added, updated };
+}
+
+/* ---------- الإعدادات ---------- */
+
+function renderSettings() {
+    const main = document.getElementById('hc-main');
+    const gate = readGate();
+    main.innerHTML = `
+        <section class="hc-group">
+            <h2 class="hc-group-title">الإعدادات</h2>
+            ${field('شهر المطالبة (سنة-شهر، مثال 2026-12)', 'hc-cycle', state.cycle, { ltr: true })}
+            <p class="hc-hint">آخر يوم بيعد قبل 25 هو <bdi>${formatDate(cutoffDate(state.cycle))}</bdi>. غيّر الشهر مع كل مطالبة جديدة.</p>
+        </section>
+        <section class="hc-group">
+            <h2 class="hc-group-title">استيراد العملاء</h2>
+            <p class="hc-hint">اختار ملف العملاء اللي جالك (بينتهي بـ .json)، والتطبيق بيضيف العملاء بكودهم وكود الضم وطريقة السداد والشرائح الثلاثة. استيراد نفس الملف تاني بيحدّث البيانات من غير ما يكرر العملاء ولا يمسح المطالبات المسجلة.</p>
+            <label class="hc-btn hc-btn-ghost hc-file">
+                استيراد العملاء
+                <input type="file" id="hc-import" />
+            </label>
+            <div id="hc-import-status"></div>
+            <p class="hc-hint">عدد العملاء على الجهاز: <bdi>${state.clients.length}</bdi></p>
+        </section>
+        <section class="hc-group">
+            <h2 class="hc-group-title">رسالة العميل</h2>
+            <p class="hc-hint">ده القالب اللي بيتكتب في خانة «رسالة للعميل» جوه تبويب الحساب. عدّله زي ما تحب، وبيتحفظ على الجهاز ده بس.</p>
+            <label class="hc-field" for="hc-tpl">
+                <span class="hc-label">قالب الرسالة</span>
+                <textarea id="hc-tpl" class="hc-input hc-textarea" rows="8" spellcheck="false">${esc(state.template || DEFAULT_TEMPLATE)}</textarea>
+            </label>
+            <p class="hc-hint">المتغيرات اللي بتتبدل لوحدها: ${PLACEHOLDERS.map((p) => `<bdi>${esc(p.key)}</bdi> ${esc(p.text)}`).join(' · ')}</p>
+            <button type="button" class="hc-btn hc-btn-ghost" id="hc-tpl-reset">رجّع القالب الأصلي</button>
+            <div id="hc-tpl-status"></div>
+        </section>
+        <section class="hc-group">
+            <h2 class="hc-group-title">أرقام موبايل العملاء</h2>
+            <p class="hc-hint">ملف أرقام العملاء (JSON أو CSV): اسم، كود، ورقم موبايل. الأرقام دي بتتقرا لما تفتح «رسالة للعميل»، وبتتحفظ على الجهاز.</p>
+            <label class="hc-btn hc-btn-ghost hc-file">
+                استيراد أرقام العملاء
+                <input type="file" id="hc-phone-import" accept=".json,.csv,.txt" />
+            </label>
+            <div id="hc-phone-status"></div>
+            <p class="hc-hint">عدد الأرقام على الجهاز: <bdi>${state.contacts.length}</bdi></p>
+        </section>
+        <section class="hc-group">
+            <h2 class="hc-group-title">القفل والبيانات</h2>
+            <div class="hc-notice">
+                <p class="hc-notice-title">بياناتك محفوظة على الجهاز ده بس</p>
+                <p class="hc-notice-text">كل العملاء والمطالبات اللي بتكتبها بتتخزن على الموبايل ده، ومحدش تاني بيشوفها، ومفيش حاجة بتتبعت لأي مكان. لو مسحت بيانات المتصفح أو شلت التطبيق، البيانات دي بتتمسح معاهم.</p>
+            </div>
+            <p class="hc-hint">التطبيق مقفول بكود انت اللي عملته${gate && gate.at ? ` في ${formatDate(new Date(gate.at).toISOString().slice(0, 10))}` : ''}.</p>
+            <button type="button" class="hc-btn hc-btn-primary" id="hc-lock">اقفل التطبيق</button>
+            <p class="hc-hint">لو نسيت الكود، امسحه من شاشة القفل واعمل كود جديد. المسح بيمسح المطالبات المسجلة على الجهاز.</p>
+        </section>`;
+
+    document.getElementById('hc-import').addEventListener('change', async (event) => {
+        const input = event.target;
+        const file = input.files && input.files[0];
+        if (!file) return;
+        const status = document.getElementById('hc-import-status');
+        if (status) status.innerHTML = '<p class="hc-hint">بستورد الملف…</p>';
+        const result = await importClientsFile(file);
+        input.value = '';
+        if (result.error) {
+            if (status) status.innerHTML = '';
+            flash('err', `<div>مفيش استيراد</div><div class="hc-banner-sub">${esc(result.error)}</div>`);
+            return;
+        }
+        renderSettings();
+        flash('ok', `<div>تم الاستيراد: اتضاف ${result.added} عميل، واتحدّث ${result.updated}${result.skipped ? `، و${result.skipped} صف مش مفهوم اتجاهل` : ''}</div><div class="hc-banner-sub">الإجمالي على الجهاز ${result.total} عميل.</div>`);
+    });
+
+    document.getElementById('hc-cycle').addEventListener('change', (event) => {
+        const value = event.target.value.trim();
+        state.cycle = value;
+        save(KEYS.cycle, value);
+        state.calc.claimId = null;
+        state.calc.methodAmount = '';
+        state.calc.local = '';
+        state.calc.claim = '';
+        state.calc.amount = '';
+        renderSettings();
+    });
+    document.getElementById('hc-tpl').addEventListener('input', (event) => {
+        state.template = event.target.value;
+        save(KEYS.msgTpl, state.template);
+        const status = document.getElementById('hc-tpl-status');
+        if (status) status.innerHTML = '<p class="hc-hint">اتحفظ على الجهاز.</p>';
+    });
+
+    document.getElementById('hc-tpl-reset').addEventListener('click', () => {
+        state.template = DEFAULT_TEMPLATE;
+        save(KEYS.msgTpl, state.template);
+        renderSettings();
+        flash('ok', '<div>رجع القالب الأصلي</div><div class="hc-banner-sub">الرسايل الجديدة هتتكتب بالقالب الأصلي.</div>');
+    });
+
+    document.getElementById('hc-phone-import').addEventListener('change', async (event) => {
+        const input = event.target;
+        const file = input.files && input.files[0];
+        if (!file) return;
+        const status = document.getElementById('hc-phone-status');
+        if (status) status.innerHTML = '<p class="hc-hint">بقرا الملف…</p>';
+        const result = await importPhonesFile(file);
+        input.value = '';
+        if (result.error) {
+            if (status) status.innerHTML = '';
+            flash('err', `<div>مفيش استيراد</div><div class="hc-banner-sub">${esc(result.error)}</div>`);
+            return;
+        }
+        renderSettings();
+        flash('ok', `<div>تم استيراد ${result.total} رقم</div><div class="hc-banner-sub">${result.updated ? `اتحدّث ${result.updated} رقم موجود. ` : ''}الأرقام بتظهر لوحدها في خانة «رسالة للعميل».</div>`);
+    });
+
+    document.getElementById('hc-lock').addEventListener('click', lock);
+}
+
+/* ---------- بدء التشغيل ---------- */
+
+function boot() {
+    const gate = readGate();
+    if (!gate) renderGateSetup();
+    else renderGateUnlock();
+}
+
+boot();
+
+if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').then((registration) => registration.update()).catch(() => {});
+    });
+                                                   }
