@@ -1074,10 +1074,17 @@ function downloadBlob(blob, filename) {
 }
 
 async function copyText(text) {
-    try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
+    let done = false;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        try {
             await navigator.clipboard.writeText(text);
-        } else {
+            done = true;
+        } catch (error) {
+            done = false;
+        }
+    }
+    if (!done) {
+        try {
             const area = document.createElement('textarea');
             area.value = text;
             area.setAttribute('readonly', '');
@@ -1085,15 +1092,18 @@ async function copyText(text) {
             area.style.opacity = '0';
             document.body.appendChild(area);
             area.select();
-            document.execCommand('copy');
+            done = document.execCommand('copy');
             area.remove();
+        } catch (error) {
+            done = false;
         }
+    }
+    if (done) {
         flash('ok', '<div>اتنسخت الرسالة</div><div class="hc-banner-sub">الصقها في واتساب أو أي مكان.</div>');
         return true;
-    } catch (error) {
-        flash('err', '<div>مش قادر أنسخ لوحدي</div><div class="hc-banner-sub">حدد النص من الخانة وانسخه بإيدك.</div>');
-        return false;
     }
+    flash('err', '<div>مش قادر أنسخ لوحدي</div><div class="hc-banner-sub">حدد النص من الخانة وانسخه بإيدك.</div>');
+    return false;
 }
 
 async function sendMessageImage(client, text) {
