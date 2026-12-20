@@ -5,6 +5,7 @@ import { entriesFor, totalFor, lastDateFor, dealFor } from './withdrawals.js';
 import { DEFAULT_TEMPLATE, DEFAULT_ACCOUNT, PLACEHOLDERS, buildMessage, cardLines, findPhone, normPhone, normName, clientKey, waLink } from './message.js';
 import { readPdf, analyze } from './claims-pdf.js';
 import { parseClaimsFile, rowToCard, methodKeyFrom } from './claims-import.js';
+import { rowsToCsv } from './claims-csv.js';
 
 const KEYS = {
     clients: 'hc.clients.v1',
@@ -19,7 +20,7 @@ const KEYS = {
     msgPhones: 'hc.msg.phones.v1',
     msgContacts: 'hc.msg.contacts.v1',
 };
-const BUILD = 'preview-v19 · 2026-12-20';
+const BUILD = 'preview-v20 · 2026-12-20';
 const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
 
 function load(key, fallback) {
@@ -77,7 +78,7 @@ const state = {
     phones: {},
     contacts: [],
     msg: { edited: false, phone: '', generated: '', from: 'none', note: '' },
-    pdf: { items: [], notes: [] },
+    pdf: { items: [], notes: [], file: null, fileName: '', csv: '' },
     wipeArmed: false,
 };
 
@@ -2143,6 +2144,7 @@ function pdfCardHtml(item, index) {
         : '';
 
     return `<div class="hc-pdf-card" data-card="${index}">
+        ${item.thumb ? `<img class="hc-pdf-thumb" src="${item.thumb}" alt="صفحة ${fmt(item.page)}" />` : ''}
         <div class="hc-pdf-head">
             <div>
                 <p class="hc-pdf-file">${esc(item.fileName)} — ${esc(item.unit || 'صفحة')} ${fmt(item.page)}</p>
@@ -2322,6 +2324,8 @@ async function handlePdfFiles(event) {
     const input = event.target;
     const files = Array.from(input.files || []);
     if (!files.length) return;
+    state.pdf.file = files[0];
+    state.pdf.fileName = files[0].name;
     const status = document.getElementById('hc-pdf-status');
     if (status) status.innerHTML = '<p class="hc-hint">بقرا الملفات…</p>';
     const notes = [];
@@ -2428,6 +2432,77 @@ function downloadClaimsSample() {
     downloadBlob(blob, 'claims-sample.csv');
 }
 
+function itemsToCsvRows() {
+    return state.pdf.items.map((item) => {
+        const client = state.clients.find((c) => c.id === item.clientId) || null;
+        const amounts = item.amounts && typeof item.amounts === 'object' ? item.amounts : {};
+        const methodKey = item.methodKey || (client && client.methodKey) || '';
+        const usedAmount = item.methodAmountInput !== undefined ? item.methodAmountInput : (item.methodAmount && item.methodAmount.value);
+        if (methodKey && String(usedAmount || '').trim()) amounts[methodKey] = String(usedAmount).trim();
+        return {
+            name: item.rowName || (client && client.name) || '',
+            code: item.rowCode || (client && client.code) || '',
+            claim: item.claimInput !== undefined ? item.claimInput : (item.claim && item.claim.value) || '',
+            local: item.localInput !== undefined ? item.localInput : (item.local && item.local.value) || '',
+            amounts,
+            date: item.dateInput || (item.date && item.date.value) || '',
+        };
+    });
+}
+
+async function runCsvConversion() {
+    const status = document.getElementById('hc-pdf-csv-status');
+    const download = document.getElementById('hc-pdf-csv-download');
+    if (!state.pdf.file) {
+        if (status) status.textContent = 'اختار ملف PDF الأول من الزرار اللي فوق، وبعدها اضغط تحويل.';
+        return;
+    }
+    const button = document.getElementById('hc-pdf-csv');
+    if (button) button.disabled = true;
+    if (status) status.textContent = 'بقرا الملف…';
+    try {
+        const read = await readPdf(state.pdf.file);
+        const analysis = analyze(state.pdf.fileName, read.pages, state.clients);
+        if (analysis.scanned) {
+            if (status) {
+                status.textContent = 'الملف ده سكانر (صور مش نص)، فمفيش تحويل أوتوماتيك مضمون للأرقام. الحل: ابعت الملف وأنا أرجعهولك ملف CSV مضبوط، أو سجّل المطالبة بإيدك من الحاسبة.';
+            }
+            if (download) download.hidden = true;
+            return;
+        }
+        if (!analysis.cards.length) {
+            if (status) status.textContent = 'الملف فيه نص، بس مفيهوش أرقام مطالبة واضحة أعرف أحوّلها.';
+            if (download) download.hidden = true;
+            return;
+        }
+        state.pdf.items = analysis.cards.map((card) => Object.assign({}, card, {
+            claimInput: pdfFieldValue(card.claim),
+            methodAmountInput: pdfFieldValue(card.methodAmount),
+            localInput: pdfFieldValue(card.local),
+            dateInput: card.date && card.date.value ? card.date.value : '',
+            saved: false,
+            duplicate: false,
+        }));
+        state.pdf.csv = rowsToCsv(itemsToCsvRows());
+        state.pdf.notes = [{ kind: 'ok', text: `<bdi>${esc(state.pdf.fileName)}</bdi> — ${pagesLabel(read.numPages)}، اتحولت ${fmt(state.pdf.items.length)} صف. راجع الأرقام قبل ما تنزّل الملف.` }];
+        renderPdf();
+        const fresh = document.getElementById('hc-pdf-csv-download');
+        if (fresh) fresh.hidden = false;
+        const freshStatus = document.getElementById('hc-pdf-csv-status');
+        if (freshStatus) freshStatus.textContent = 'التحويل تم. راجع الصفوف اللي تحت، وبعدها نزّل ملف CSV.';
+    } catch (error) {
+        if (status) status.textContent = `مش قادر أحوّل الملف: ${error && error.message ? error.message : 'خطأ غير متوقع'}`;
+    } finally {
+        if (button) button.disabled = false;
+    }
+}
+
+function downloadCsv() {
+    if (!state.pdf.csv) return;
+    const blob = new Blob(['\uFEFF' + state.pdf.csv], { type: 'text/csv;charset=utf-8' });
+    downloadBlob(blob, `claims-${(state.pdf.fileName || 'import').replace(/\.pdf$/i, '')}.csv`);
+}
+
 function renderPdf() {
     const main = document.getElementById('hc-main');
     main.innerHTML = `
@@ -2439,6 +2514,9 @@ function renderPdf() {
                 اختار ملفات PDF
                 <input type="file" id="hc-pdf-input" accept="application/pdf,.pdf" multiple />
             </label>
+            <button type="button" class="hc-btn hc-btn-primary" id="hc-pdf-csv">تحويل لملف CSV</button>
+            <p class="hc-hint" id="hc-pdf-csv-status">بيحوّل الملف اللي رفعته لملف استيراد: الكود والتاريخ اللي اتقروا بوضوح، والمبالغ بتفضل فاضية لحد ما تراجعها من صورة الصفحة.</p>
+            <button type="button" class="hc-btn hc-btn-ghost" id="hc-pdf-csv-download"${state.pdf.csv ? '' : ' hidden'}>نزّل ملف CSV</button>
             <label class="hc-btn hc-btn-ghost hc-file">
                 استيراد مطالبات من ملف
                 <input type="file" id="hc-claims-input" accept=".json,.csv,.txt,application/json,text/csv" />
@@ -2454,6 +2532,9 @@ function renderPdf() {
         <div id="hc-pdf-cards"></div>`;
 
     document.getElementById('hc-pdf-input').addEventListener('change', handlePdfFiles);
+    document.getElementById('hc-pdf-csv').addEventListener('click', runCsvConversion);
+    const csvDownload = document.getElementById('hc-pdf-csv-download');
+    if (csvDownload) csvDownload.addEventListener('click', downloadCsv);
     document.getElementById('hc-claims-input').addEventListener('change', handleClaimsFile);
     document.getElementById('hc-claims-sample').addEventListener('click', downloadClaimsSample);
     const clear = document.getElementById('hc-pdf-clear');

@@ -596,3 +596,14 @@ bdi { unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
 
 /* خانة مقفولة بقيمة مخزنة من المطالبة */
 .hc-input-locked { background: var(--chip); color: var(--ink); font-weight: 700; }
+
+/* صورة الصفحة جنب صف المراجعة */
+.hc-pdf-thumb {
+    display: block;
+    width: 100%;
+    max-width: 320px;
+    margin: 0 0 10px auto;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--card);
+}
