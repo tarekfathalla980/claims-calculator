@@ -1983,6 +1983,13 @@ async function importPhonesFile(file) {
 
 /* ---------- رفع المطالبات (PDF) ---------- */
 
+function pagesLabel(count) {
+    if (!count) return 'مفيش صفحات';
+    if (count === 1) return 'صفحة واحدة';
+    if (count === 2) return 'صفحتين';
+    return `${count} صفحات`;
+}
+
 function pdfFieldValue(field) {
     if (!field) return '';
     if (field.value === null || field.value === undefined) return '';
@@ -2197,11 +2204,11 @@ async function handlePdfFiles(event) {
             const read = await readPdf(file);
             const analysis = analyze(file.name, read.pages, state.clients);
             if (analysis.scanned) {
-                notes.push({ kind: 'err', text: `${file.name} — الملف ده صور مش نص، فمفيش بيانات أقراها. صوّر المطالبة PDF فيه نص أو سجّلها بإيدك من الحاسبة.` });
+                notes.push({ kind: 'err', text: `<bdi>${esc(file.name)}</bdi> — الملف ده صور مش نص، فمفيش بيانات أقراها. صوّر المطالبة PDF فيه نص أو سجّلها بإيدك من الحاسبة.` });
                 continue;
             }
             if (!analysis.cards.length) {
-                notes.push({ kind: 'err', text: `${file.name} — اتقرأ ${read.numPages} صفحة، بس مفيش فيها أرقام مطالبة واضحة.` });
+                notes.push({ kind: 'err', text: `<bdi>${esc(file.name)}</bdi> — اتقرأ ${pagesLabel(read.numPages)}، بس مفيش فيها أرقام مطالبة واضحة.` });
                 continue;
             }
             analysis.cards.forEach((card) => {
@@ -2214,9 +2221,9 @@ async function handlePdfFiles(event) {
                     duplicate: false,
                 }));
             });
-            notes.push({ kind: 'ok', text: `${file.name} — ${read.numPages} صفحة، ${claimsLabel(analysis.cards.length)}.` });
+            notes.push({ kind: 'ok', text: `<bdi>${esc(file.name)}</bdi> — ${pagesLabel(read.numPages)}، ${claimsLabel(analysis.cards.length)}.` });
         } catch (error) {
-            notes.push({ kind: 'err', text: `${file.name} — مش قادر أفتح الملف (${error && error.message ? error.message : 'خطأ'}).` });
+            notes.push({ kind: 'err', text: `<bdi>${esc(file.name)}</bdi> — مش قادر أفتح الملف (${esc(error && error.message ? error.message : 'خطأ')}).` });
         }
     }
     input.value = '';
@@ -2236,7 +2243,7 @@ function renderPdf() {
                 <input type="file" id="hc-pdf-input" accept="application/pdf,.pdf" multiple />
             </label>
             <div id="hc-pdf-status">
-                ${(state.pdf.notes || []).map((note) => `<p class="hc-pdf-note ${note.kind === 'ok' ? 'hc-pdf-note-ok' : 'hc-pdf-note-err'}">${esc(note.text)}</p>`).join('')}
+                ${(state.pdf.notes || []).map((note) => `<p class="hc-pdf-note ${note.kind === 'ok' ? 'hc-pdf-note-ok' : 'hc-pdf-note-err'}">${note.text}</p>`).join('')}
             </div>
             ${state.pdf.items.length ? `<button type="button" class="hc-btn hc-btn-ghost" id="hc-pdf-clear">امسح القايمة</button>` : ''}
         </section>
