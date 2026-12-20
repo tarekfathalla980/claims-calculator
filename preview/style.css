@@ -581,3 +581,15 @@ bdi { unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
     .hc-toast { background: #eef3f8; color: #182029; }
 }
 .hc-toast-err { background: var(--danger); color: #fff; }
+
+/* مبالغ طرق السداد في الحاسبة */
+.hc-amounts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 10px;
+    margin: 0 0 10px;
+}
+.hc-amount-field { margin: 0; }
+.hc-amount-field .hc-label { font-size: 12px; }
+.hc-amount-active .hc-label { color: var(--accent-cta); font-weight: 700; }
+.hc-amount-active .hc-input { border-color: var(--accent-cta); box-shadow: 0 0 0 2px var(--accent-soft); }

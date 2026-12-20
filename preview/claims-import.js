@@ -80,6 +80,21 @@ const HEADERS = {
     method: ['طريقه السداد', 'طريقة السداد', 'الطريقه', 'طريقه الدفع', 'method', 'paymentmethod', 'payment'],
     amount: ['مبلغ الطريقه', 'مبلغ السداد', 'مبلغ الدفع', 'المبلغ', 'المدفوع', 'methodamount', 'paidamount', 'paymentamount', 'paid', 'amount'],
     date: ['التاريخ', 'تاريخ السداد', 'تاريخ المطالبه', 'date', 'paymentdate'],
+    amountOnlineBefore: ['مبلغ اونلاين قبل 25', 'مبلغ أونلاين قبل 25', 'اونلاين قبل 25', 'amount_online_before', 'onlinebefore'],
+    amountCashBefore: ['مبلغ نقدي قبل 25', 'نقدي قبل 25', 'amount_cash_before', 'cashbefore'],
+    amountChequeBefore: ['مبلغ شيك قبل 25', 'شيك قبل 25', 'amount_cheque_before', 'chequebefore'],
+    amountOnlineAfter: ['مبلغ اونلاين بعد 25', 'مبلغ أونلاين بعد 25', 'اونلاين بعد 25', 'amount_online_after', 'onlineafter'],
+    amountCashAfter: ['مبلغ نقدي بعد 25', 'نقدي بعد 25', 'amount_cash_after', 'cashafter'],
+    amountChequeAfter: ['مبلغ شيك بعد 25', 'شيك بعد 25', 'amount_cheque_after', 'chequeafter'],
+};
+
+const AMOUNT_FIELDS = {
+    'online-before': 'amountOnlineBefore',
+    'cash-before': 'amountCashBefore',
+    'cheque-before': 'amountChequeBefore',
+    'online-after': 'amountOnlineAfter',
+    'cash-after': 'amountCashAfter',
+    'cheque-after': 'amountChequeAfter',
 };
 
 function headerField(cell) {
@@ -125,8 +140,14 @@ function rowFromObject(raw, line) {
         const field = headerField(key);
         if (field && map[field] === undefined) map[field] = raw[key];
     });
+    const amounts = {};
+    Object.keys(AMOUNT_FIELDS).forEach((key) => {
+        const value = map[AMOUNT_FIELDS[key]];
+        if (value !== undefined && value !== null && String(value).trim() !== '') amounts[key] = String(value).trim();
+    });
     return {
         line,
+        amounts,
         name: map.name === undefined ? '' : String(map.name).trim(),
         code: map.code === undefined ? '' : String(map.code).trim(),
         claim: map.claim === undefined ? '' : String(map.claim).trim(),
@@ -209,5 +230,6 @@ export function rowToCard(row, fileName) {
         date: parseDate(row.date) ? { value: parseDate(row.date), page: row.line, ambiguous: false } : null,
         dateRaw: row.date,
         methodText: row.methodText,
+        amounts: row.amounts && typeof row.amounts === 'object' ? row.amounts : {},
     };
 }

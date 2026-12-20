@@ -66,7 +66,7 @@ const state = {
     tab: 'calc',
     filter: '',
     openId: null,
-    calc: { clientId: null, claimId: null, method: 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '' },
+    calc: { clientId: null, claimId: null, method: 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '', amounts: {} },
     withdrawals: {},
     wd: { clientId: null, filter: '', amount: '', date: todayISO(), total: '', setOpen: false },
     unlocked: false,
@@ -214,7 +214,7 @@ function unlock() {
         setOpen: false,
     };
     const first = state.clients[0];
-    state.calc = { clientId: first ? first.id : null, claimId: null, method: 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '' };
+    state.calc = { clientId: first ? first.id : null, claimId: null, method: 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '', amounts: {} };
     if (first) state.calc = Object.assign(state.calc, entryFor(first));
     renderShell();
 }
@@ -296,7 +296,16 @@ function renderTab() {
     app.querySelectorAll('[data-tab]').forEach((button) => {
         button.setAttribute('aria-current', button.dataset.tab === state.tab ? 'page' : 'false');
     });
-    if (state.tab === 'calc') renderCalc();
+    if (state.tab === 'calc') {
+        if (!state.calc.claimId && !state.calc.freshNew) {
+            const client = currentClient();
+            if (client) {
+                const saved = entryFor(client);
+                if (saved && saved.claimId) Object.assign(state.calc, saved);
+            }
+        }
+        renderCalc();
+    }
     else if (state.tab === 'wd') renderWithdrawals();
     else if (state.tab === 'pdf') renderPdf();
     else if (state.tab === 'clients') {
@@ -445,6 +454,7 @@ function entryFor(client) {
         claimId: claim.id,
         method: claim.method || client.methodKey || 'cash-before',
         date: claim.date || todayISO(),
+        amounts: claim.amounts && typeof claim.amounts === 'object' ? claim.amounts : {},
         methodAmount: claim.methodAmount || '',
         local: claim.local || '',
         claim: claim.claim || '',
@@ -590,7 +600,15 @@ function renderCalc() {
             </label>
             <p class="hc-hint">السداد ${when === 'before' ? 'قبل 25' : 'بعد 25'} · آخر يوم لقبل 25 <bdi>${formatDate(cutoffDate(state.cycle))}</bdi></p>
 
-            ${field('مبلغ الطريقة (من الجدول)', 'hc-method-amount', state.calc.methodAmount, { inputmode: 'decimal', ltr: true })}
+            <p class="hc-label hc-label-spaced">مبالغ طرق السداد (من الجدول)</p>
+            <p class="hc-hint">اكتب مبالغ الطرق الستة مرة واحدة من جدول المطالبة. أول ما تدوس على طريقة السداد فوق، مبلغها بيتعبأ لوحده ويظهر خصم السداد على طول.</p>
+            <div class="hc-amounts">
+                ${METHODS.map((m) => `<label class="hc-field hc-amount-field" for="hc-amt-${m.key}">
+                    <span class="hc-label">${m.label}</span>
+                    <input id="hc-amt-${m.key}" class="hc-input hc-ltr" dir="ltr" inputmode="decimal" autocomplete="off" data-amount="${m.key}" value="${esc((state.calc.amounts && state.calc.amounts[m.key]) || '')}" />
+                </label>`).join('')}
+            </div>
+            ${field('مبلغ الطريقة المستخدم', 'hc-method-amount', state.calc.methodAmount, { inputmode: 'decimal', ltr: true })}
             <div class="hc-pair">
                 ${field('إجمالي المطالبة', 'hc-claim', state.calc.claim, { inputmode: 'decimal', ltr: true })}
                 ${field('محلي (أساس)', 'hc-local', state.calc.local, { inputmode: 'decimal', ltr: true })}
@@ -635,7 +653,7 @@ function renderCalc() {
         const next = state.clients.find((c) => c.id === event.target.value);
         if (!next) return;
         state.calc = Object.assign(
-            { clientId: next.id, claimId: null, method: next.methodKey || 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '' },
+            { clientId: next.id, claimId: null, method: next.methodKey || 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '', amounts: {}, freshNew: false },
             entryFor(next)
         );
         renderCalc();
@@ -652,19 +670,25 @@ function renderCalc() {
             state.calc.local = '';
             state.calc.claim = '';
             state.calc.amount = '';
+            state.calc.amounts = {};
+            state.calc.freshNew = true;
             renderCalc();
             return;
         }
         const claim = claimById(client.id, value);
         if (!claim) return;
+        state.calc.freshNew = false;
+        const savedAmounts = claim.amounts && typeof claim.amounts === 'object' ? claim.amounts : {};
+        const pickedMethod = claim.method || client.methodKey || 'cash-before';
         state.calc = Object.assign(
             { clientId: client.id, claimId: claim.id, amount: '' },
             {
-                method: claim.method || client.methodKey || 'cash-before',
+                method: pickedMethod,
                 date: claim.date || todayISO(),
-                methodAmount: claim.methodAmount || '',
+                methodAmount: String(savedAmounts[pickedMethod] || '').trim() || claim.methodAmount || '',
                 local: claim.local || '',
                 claim: claim.claim || '',
+                amounts: savedAmounts,
             }
         );
         renderCalc();
@@ -676,9 +700,31 @@ function renderCalc() {
             main.querySelectorAll('[data-method]').forEach((other) => {
                 other.setAttribute('aria-pressed', other.dataset.method === state.calc.method ? 'true' : 'false');
             });
+            const saved = (state.calc.amounts && state.calc.amounts[state.calc.method]) || '';
+            if (String(saved).trim()) {
+                state.calc.methodAmount = saved;
+                const used = document.getElementById('hc-method-amount');
+                if (used) used.value = saved;
+            }
+            markAmountFields();
             updateCalc();
+            scheduleSave();
         });
     });
+    main.querySelectorAll('[data-amount]').forEach((input) => {
+        input.addEventListener('input', (event) => {
+            const key = input.dataset.amount;
+            state.calc.amounts = Object.assign({}, state.calc.amounts, { [key]: event.target.value });
+            if (key === state.calc.method) {
+                state.calc.methodAmount = event.target.value;
+                const used = document.getElementById('hc-method-amount');
+                if (used) used.value = event.target.value;
+            }
+            updateCalc();
+            scheduleSave();
+        });
+    });
+    markAmountFields();
 
     document.getElementById('hc-date').addEventListener('change', (event) => {
         state.calc.date = event.target.value;
@@ -1140,8 +1186,19 @@ async function sendMessageImage(client, text) {
     }
 }
 
+function markAmountFields() {
+    document.querySelectorAll('[data-amount]').forEach((input) => {
+        const field = input.closest('.hc-amount-field');
+        if (!field) return;
+        const active = input.dataset.amount === state.calc.method;
+        field.classList.toggle('hc-amount-active', active);
+        input.setAttribute('aria-current', active ? 'true' : 'false');
+    });
+}
+
 function currentEntry(result) {
     return {
+        amounts: state.calc.amounts || {},
         methodAmount: state.calc.methodAmount,
         local: state.calc.local,
         claim: state.calc.claim,
@@ -1176,7 +1233,8 @@ function flushEntry() {
         state.clients
     );
     const values = currentEntry(result);
-    const blank = !String(values.methodAmount).trim() && !String(values.local).trim() && !String(values.claim).trim();
+    const hasAmounts = Object.keys(values.amounts || {}).some((key) => String(values.amounts[key] || '').trim());
+    const blank = !hasAmounts && !String(values.methodAmount).trim() && !String(values.local).trim() && !String(values.claim).trim();
     const list = claimsFor(client.id).slice();
     if (!state.calc.claimId) {
         if (blank) return;
@@ -1199,6 +1257,7 @@ function flushEntry() {
     if (JSON.stringify(list[index]) === JSON.stringify(nextClaim)) return;
     list[index] = nextClaim;
     setClaims(client.id, list);
+    refreshClaimPicker(client);
 }
 
 /* ---------- مسحوبات العميل ---------- */
@@ -1677,7 +1736,7 @@ function renderClientForm() {
             updateFact();
             state.editing = null;
             state.calc = Object.assign(
-                { clientId: created.id, method: created.methodKey || 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '' },
+                { clientId: created.id, method: created.methodKey || 'cash-before', date: todayISO(), methodAmount: '', local: '', claim: '', amount: '', amounts: {} },
                 {}
             );
             state.tab = wasEmpty ? 'calc' : 'clients';
@@ -2058,7 +2117,7 @@ function pdfCardHtml(item, index) {
     const client = state.clients.find((c) => c.id === item.clientId) || null;
     const badge = pdfClientBadge(item);
     const claimValue = pdfFieldValue(item.claim);
-    const methodValue = pdfFieldValue(item.methodAmount);
+    const methodValue = String(item.methodAmountInput || '').trim() || pdfFieldValue(item.methodAmount);
     const localValue = pdfFieldValue(item.local);
     const dateValue = item.date && item.date.value ? item.date.value : '';
     const candidates = (field) => {
@@ -2138,7 +2197,9 @@ function pdfPreview(index) {
         return;
     }
     const claim = parseNum(item.claimInput);
-    const methodAmount = parseNum(item.methodAmountInput);
+    const cardAmounts = item.amounts && typeof item.amounts === 'object' ? item.amounts : {};
+    const cardMethod = item.methodKey || client.methodKey || 'cash-before';
+    const methodAmount = parseNum(String(cardAmounts[cardMethod] || '').trim() || item.methodAmountInput);
     const local = parseNum(item.localInput);
     if (claim === null || methodAmount === null) {
         box.innerHTML = '<p class="hc-hint">اكتب الإجمالي ومبلغ الطريقة عشان الحساب يظهر.</p>';
@@ -2209,7 +2270,9 @@ function savePdfCard(index) {
         return;
     }
     const claim = parseNum(item.claimInput);
-    const methodAmount = parseNum(item.methodAmountInput);
+    const cardAmounts = item.amounts && typeof item.amounts === 'object' ? item.amounts : {};
+    const cardMethod = item.methodKey || client.methodKey || 'cash-before';
+    const methodAmount = parseNum(String(cardAmounts[cardMethod] || '').trim() || item.methodAmountInput);
     const local = parseNum(item.localInput);
     if (claim === null || claim <= 0 || methodAmount === null || methodAmount <= 0) {
         toast('الإجمالي ومبلغ الطريقة مطلوبين قبل الحفظ', 'error');
@@ -2231,7 +2294,8 @@ function savePdfCard(index) {
         methodAmount: String(methodAmount),
         local: local === null ? '' : String(local),
         claim: String(claim),
-        method: item.methodKey || client.methodKey || 'cash-before',
+        method: cardMethod,
+        amounts: cardAmounts,
         due: result.dueRounded,
         payments: [],
         source: { file: item.fileName, page: item.page },
@@ -2331,7 +2395,8 @@ async function handleClaimsFile(event) {
         card.methodKey = methodKeyFrom(card.methodText, client && client.methodKey ? client.methodKey : null);
         card.otherMethods = [];
         card.claimInput = pdfFieldValue(card.claim);
-        card.methodAmountInput = pdfFieldValue(card.methodAmount);
+        const methodFromFile = card.amounts && card.amounts[card.methodKey] ? String(card.amounts[card.methodKey]).trim() : '';
+        card.methodAmountInput = methodFromFile || pdfFieldValue(card.methodAmount);
         card.localInput = pdfFieldValue(card.local);
         card.dateInput = card.date && card.date.value ? card.date.value : '';
         card.saved = false;
@@ -2345,9 +2410,9 @@ async function handleClaimsFile(event) {
 
 function downloadClaimsSample() {
     const rows = [
-        'name,code,claim,local,method,amount,date',
-        'صيدلية النور,1024,125480,60000,نقدي قبل 25,100000,2026-12-20',
-        'صيدلية الشفاء,2087,48200,20000,شيك قبل 25,40000,2026-12-19',
+        'name,code,claim,local,method,amount,date,amount_online_before,amount_cash_before,amount_cheque_before,amount_online_after,amount_cash_after,amount_cheque_after',
+        'صيدلية النور,1024,125480,60000,نقدي قبل 25,100000,2026-12-20,99700,100000,100500,99500,99800,100200',
+        'صيدلية الشفاء,2087,48200,20000,شيك قبل 25,40000,2026-12-19,,,,,,',
     ];
     const blob = new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8' });
     downloadBlob(blob, 'claims-sample.csv');
