@@ -2414,10 +2414,10 @@ function renderSettings() {
             <h2 class="hc-group-title">رسالة العميل</h2>
             <p class="hc-hint">ده القالب اللي بيتكتب في خانة «رسالة للعميل» جوه تبويب الحساب. عدّله زي ما تحب، وبيتحفظ على الجهاز ده بس.</p>
             <label class="hc-field" for="hc-account">
-                <span class="hc-label">رقم حساب الأونلاين</span>
+                <span class="hc-label">حساب الشركة</span>
                 <input id="hc-account" class="hc-input hc-ltr" dir="ltr" inputmode="numeric" value="${esc(state.account)}" autocomplete="off" />
             </label>
-            <p class="hc-hint">السطر ده بيتكتب في رسالة العملاء اللي طريقة سدادهم أونلاين بس (أونلاين قبل 25 أو أونلاين بعد 25). النقدي والشيك مش بياخدوه.</p>
+            <p class="hc-hint">رقم حساب الشركة اللي بيتكتب في رسالة العملاء اللي طريقة سدادهم أونلاين بس (أونلاين قبل 25 أو أونلاين بعد 25). النقدي والشيك مش بياخدوه.</p>
             <label class="hc-field" for="hc-tpl">
                 <span class="hc-label">قالب الرسالة</span>
                 <textarea id="hc-tpl" class="hc-input hc-textarea" rows="8" spellcheck="false">${esc(state.template || DEFAULT_TEMPLATE)}</textarea>

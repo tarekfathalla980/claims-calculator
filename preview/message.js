@@ -18,7 +18,7 @@ export const PLACEHOLDERS = [
     { key: '[الصيدلية]', text: 'اسم العميل' },
     { key: '[الشكر]', text: 'سطر «مع جزيل الشكر» في آخر الرسالة' },
     { key: '[المطلوب]', text: 'المطلوب سداده' },
-    { key: '[الحساب]', text: 'سطر رقم حساب الأونلاين (للعملاء اللي بيدفعوا أونلاين بس)' },
+    { key: '[الحساب]', text: 'سطر حساب الشركة (للعملاء اللي بيدفعوا أونلاين بس)' },
     { key: '[الشريحة1]', text: 'حالة الشريحة الأولى (وكذلك [الشريحة2] و[الشريحة3])' },
 ];
 
@@ -162,7 +162,7 @@ export function buildMessage(data) {
     });
 
     const account = String(data.account || '').trim();
-    const accountLine = data.online && account ? `التحويل على حساب: ${account}` : '';
+    const accountLine = data.online && account ? `التحويل على حساب الشركة: ${account}` : '';
     const usesAccount = template.includes('[الحساب]');
     if (usesAccount) body = body.replace(/\[الحساب\]/g, accountLine);
 
